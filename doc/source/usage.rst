@@ -44,3 +44,53 @@ and users should import the specific equation they want.
 Equations are primarily written in `Numpy <https://numpy.org>`_.
 Implementing new equations should be simple by following the pattern
 of some of those distributed with PsDNS. 
+
+Troubleshooting
+---------------
+
+Scripts finish but never exit (macOS)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Symptom:** A PsDNS script runs to completion and writes all of its
+output files, but the Python process never exits.  Instead it keeps
+running indefinitely, typically using several CPU cores, mostly in
+system time.
+
+**Cause:** This is not a bug in PsDNS.  The process is stuck inside
+``MPI_Finalize()``, which :mod:`mpi4py` calls automatically when the
+interpreter exits.  It has been observed on macOS with the conda-forge
+build of MPICH 4.3.1 linked against libfabric 2.2.0.  MPICH sends
+messages through `libfabric <https://ofiwg.github.io/libfabric/>`_,
+which supports several network backends ("providers").  On a machine
+without a high-performance interconnect, libfabric selects its
+``sockets`` provider by default, and with this combination of versions
+the finalize step loops forever.  An older MPICH (4.1.1, with its
+bundled libfabric) does not show the problem.
+
+You can confirm that you are affected, independent of PsDNS, by
+running::
+
+  python -c "from mpi4py import MPI; print('ok')"
+
+If this prints ``ok`` and then does not return, you have this problem.
+
+**Workaround:** Tell libfabric to use a different provider by setting
+the ``FI_PROVIDER`` environment variable, for example::
+
+  FI_PROVIDER=tcp PYTHONPATH=. python examples/tgv.py
+
+To make the setting permanent for a conda environment::
+
+  conda env config vars set FI_PROVIDER=tcp -n <environment name>
+
+and then re-activate the environment.  Excluding only the faulty
+provider, with ``FI_PROVIDER=^sockets``, also works.  Alternatively,
+use an environment with a version of MPICH that does not show the
+problem.
+
+.. warning::
+
+   Only use this setting on a workstation.  Do not set
+   ``FI_PROVIDER=tcp`` on HPC systems: it forces MPI to use plain TCP
+   instead of the system's high-performance interconnect, which can
+   severely degrade performance.
