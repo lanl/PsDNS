@@ -566,19 +566,53 @@ class Spectra(Diagnostic):
         = \iint_{|\boldsymbol{k}|=k} \Phi_{ii}(\boldsymbol{k}) dS
     """
     def integrate_shell(self, u, dk, grid):
+        """Return the shell-averaged spectrum of *u*.
+
+        Modes are binned by wavenumber magnitude, with bin :math:`n`
+        holding the modes with :math:`n \\, dk \\le |\\boldsymbol{k}| <
+        (n+1) \\, dk`.  Leading dimensions of *u* (e.g., vector
+        components) are summed.  The spectrum in each bin is the
+        average of *u* over the modes in the bin, times the surface area
+        of a sphere.
+
+        The shell average estimates the spectrum at the mean
+        :math:`|\\boldsymbol{k}|` of the modes in the bin, which, for the
+        lowest bins, is well above the lower edge of the bin, :math:`n
+        \\, dk`.  So the returned wavenumbers are the mean
+        :math:`|\\boldsymbol{k}|` of each bin, and the sphere area is
+        evaluated there.
+
+        Only the :math:`k_z \\ge 0` modes are stored, so the averages
+        weight each mode with :math:`k_z > 0` by two, to account for its
+        conjugate at :math:`-\\boldsymbol{k}`, giving averages over the
+        full sphere.  The :math:`k_z = 0` plane (and the :math:`k_z`
+        Nyquist plane, if *z* is even and untruncated) contains both
+        modes of each conjugate pair, so it is weighted by one, as in
+        :meth:`~psdns.bases.SpectralArray.norm`.
+        """
         nbins = int(grid.kmax/dk)+1
-        spectrum = numpy.zeros([nbins])
-        ispectrum = numpy.zeros([nbins], dtype=int)
-        for k, v in numpy.nditer([grid.kmag, u]):
-            spectrum[int(k/dk)] += v
-            ispectrum[int(k/dk)] += 1
+        bins = (grid.kmag/dk).astype(int).ravel()
+        w = numpy.where(grid.k[2] == 0, 1, 2)
+        if grid.sdims[2] == grid.pdims[2] and grid.sdims[2] % 2 == 0:
+            w = numpy.where(grid.k[2] == grid.dk[2]*(grid.sdims[2]//2), 1, w)
+        w = w.ravel()
+        v = numpy.sum(
+            numpy.asarray(u).reshape((-1,) + grid.kmag.shape), axis=0
+            ).ravel()
+        spectrum = grid.comm.reduce(numpy.bincount(bins, w*v, nbins))
+        count = grid.comm.reduce(numpy.bincount(bins, w, nbins))
+        ksum = grid.comm.reduce(
+            numpy.bincount(bins, w*grid.kmag.ravel(), nbins)
+            )
         k = numpy.arange(nbins)*dk
-        spectrum = grid.comm.reduce(spectrum)
-        ispectrum = grid.comm.reduce(ispectrum)
         if grid.comm.rank == 0:
-            spectrum *= 4*numpy.pi*k**2/(ispectrum/3)/numpy.prod(grid.dk)
+            # Empty bins keep the lower edge as their wavenumber.
+            filled = count > 0
+            k[filled] = ksum[filled]/count[filled]
+            spectrum[filled] *= \
+                4*numpy.pi*k[filled]**2/count[filled]/numpy.prod(grid.dk)
         return k, spectrum
-        
+
     def diagnostic(self, time, equations, uhat):
         """Write the spectrum to a file
 
