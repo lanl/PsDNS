@@ -166,7 +166,7 @@ class TestConvergence(tests.TestCase):
         """
         self.convergence_test(
             equations=ExactWave(c=[1, 1, 1]),
-            grids=[SpectralGrid(2**n) for n in range(2, 9)],
+            grids=[SpectralGrid(sdims=2**n-1, pdims=2**n) for n in range(3, 9)],
             solver_args={'dt': 0.001, 'tfinal': 0.001},
             )
 
@@ -185,6 +185,6 @@ class TestConvergence(tests.TestCase):
         """
         self.convergence_test(
             equations=ExactBurgers(),
-            grids=[SpectralGrid(2**n) for n in range(3, 7)],
+            grids=[SpectralGrid(sdims=2**n-1, pdims=2**n) for n in range(3, 7)],
             solver_args={'dt': 0.001, 'tfinal': 1.0},
             )

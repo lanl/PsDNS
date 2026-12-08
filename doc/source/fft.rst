@@ -238,6 +238,12 @@ the :eq:`3d-transform` reduces to
     = \hat{u}[k,l,m]
       \cos \left( \frac{2\pi}{L} \left( x_p k + y_q l + z_r m \right) \right)
 
+In PsDNS, the :math:`N_i/2` modes are only part of the transform for
+grids which are even and untruncated, :math:`N_i = M_i`, which are
+not recommended (see :ref:`Keeping it real`).  For the recommended
+grids, the only constraints are :eq:`edge-zero`, and that
+:math:`\hat{u}[0,0,0]` is real.
+
 
 Dealiasing
 ----------
@@ -392,6 +398,20 @@ that both codes produce the same results with this setting.  Note that
 this approach is effectively a filter, which means that transforming
 from spectral to physical and back to spectral will not return the
 original array with this setting.
+
+In addition to truncation for dealiasing, modes at the Nyquist
+frequency must maintain Hermitian symmetry to be consistent with a
+real physical space transform.  Operations such as differentiation are
+not guaranteed to maintain that symmetry.  For this reason, with
+``aliasing_strategy=truncate`` (the recommended value) PsDNS zeros all
+the Nyquist modes on every physical-to-spectral transform.  (The
+built-in initial conditions contain no Nyquist modes, but a
+user-supplied spectral initial condition which does will retain them.)
+This is exactly equivalent to using :math:`N = M -
+1` modes, which has the same transform length (and hence the same FFT
+performance), but requires less storage and computation.  There is
+therefore no reason to use an even, untruncated grid, and they are not
+recommended (and a warning is issued if one is instantiated).
 
 .. _3d-fft:
 

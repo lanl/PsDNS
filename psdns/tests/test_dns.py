@@ -170,3 +170,81 @@ class TestDNS(tests.TestCase):
                 numpy.interp(output[0], brachet_data[0], brachet_data[1]),
                 rtol=0.06, atol=0
                 )
+
+
+class TestRogallo(tests.TestCase):
+    """Tests of the :meth:`NavierStokes.rogallo` initial condition.
+
+    The random-phase initial condition must correspond to a real,
+    divergence-free velocity field with exactly the prescribed energy in
+    every mode: it must be unchanged by a round trip through physical
+    space, and spectral and physical space statistics must agree.  Earlier
+    versions drew the :math:`k_z=0` plane modes at :math:`\\pm(k_x,k_y)`
+    independently, giving an anti-Hermitian part that was invisible in
+    physical space but counted by the spectral diagnostics.
+    """
+    #: (sdims, pdims): a padded odd grid, an untruncated odd grid, an
+    #: untruncated even grid (with a kz Nyquist plane), and a grid
+    #: truncated to an even number of modes.
+    grids = [(15, 24), (15, 16), (16, 16), (16, 24)]
+
+    def test_round_trip(self):
+        """rogallo() output is unchanged by a physical-space round trip"""
+        for sdims, pdims in self.grids:
+            with self.subTest(sdims=sdims, pdims=pdims):
+                grid = SpectralGrid(sdims, pdims)
+                u = NavierStokes(Re=100).rogallo(
+                    grid, params={'q2': 3, 'sigma': 4, 'kp': 3})
+                v = u.to_physical().to_spectral()
+                nptest.assert_allclose(
+                    numpy.asarray(v), numpy.asarray(u), rtol=0, atol=1e-12)
+
+    def test_energy(self):
+        """Spectral and physical kinetic energy of rogallo() agree"""
+        for sdims, pdims in self.grids:
+            with self.subTest(sdims=sdims, pdims=pdims):
+                grid = SpectralGrid(sdims, pdims)
+                u = NavierStokes(Re=100).rogallo(
+                    grid, params={'q2': 3, 'sigma': 2, 'kp': 3})
+                ks = u.norm()
+                x = u.to_physical()
+                # average() is collective; the result is only on rank 0.
+                kp = [PhysicalArray(grid, x[i]*x[i]).average()
+                      for i in range(3)]
+                with self.rank_zero(grid.comm):
+                    self.assertAlmostEqual(ks, sum(kp), places=12)
+
+    def test_mode_energy(self):
+        """Every rogallo() mode has the prescribed energy
+
+        Nyquist modes (:math:`|k_i| = N/2` for even *sdims*; in z, only
+        if z is also untruncated) should be zero.
+        """
+        for sdims, pdims in self.grids:
+            with self.subTest(sdims=sdims, pdims=pdims):
+                grid = SpectralGrid(sdims, pdims)
+                params = {'q2': 3, 'sigma': 4, 'kp': 3}
+                u = NavierStokes(Re=100).rogallo(grid, params=params)
+                kmag = numpy.sqrt(grid.k2)
+                nyquist = (abs(grid.k[0]) == sdims/2) \
+                    | (abs(grid.k[1]) == sdims/2) \
+                    | ((grid.k[2] == sdims/2) & (sdims == pdims))
+                with numpy.errstate(divide='ignore', invalid='ignore'):
+                    expected = numpy.where(
+                        (kmag == 0) | nyquist, 0,
+                        numpy.prod(grid.dk)
+                        * NavierStokes.mansour(kmag, **params)
+                        / (2*numpy.pi*kmag**2))
+                nptest.assert_allclose(
+                    numpy.sum(abs(numpy.asarray(u))**2, axis=0), expected,
+                    rtol=1e-12, atol=0)
+
+    def test_divergence(self):
+        """rogallo() output is divergence-free"""
+        for sdims, pdims in self.grids:
+            with self.subTest(sdims=sdims, pdims=pdims):
+                grid = SpectralGrid(sdims, pdims)
+                u = NavierStokes(Re=100).rogallo(
+                    grid, params={'q2': 3, 'sigma': 4, 'kp': 3})
+                nptest.assert_allclose(
+                    numpy.asarray(u.div()), 0, rtol=0, atol=1e-12)

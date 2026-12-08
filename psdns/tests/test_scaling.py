@@ -225,7 +225,8 @@ class TestStrongScaling(ScalingTest):
                         continue
                     grids = (
                         SpectralGrid(
-                            N,
+                            sdims=N-1,
+                            pdims=N,
                             comm=MPI.COMM_WORLD.Split(MPI.COMM_WORLD.rank//ncpu, 0),
                             )
                         for ncpu in ncpus
@@ -311,10 +312,11 @@ class TestWeakScaling(ScalingTest):
             2**n for n in range(13)
             if 2**n <= MPI.COMM_WORLD.size
             ]
-        sizes = [int(2**6*numpy.cbrt(ncpu)) for ncpu in ncpus]
+        sizes = [2*int(2**5*numpy.cbrt(ncpu)) for ncpu in ncpus]
         grids = (
             SpectralGrid(
-                n,
+                sdims=n-1,
+                pdims=n,
                 comm=MPI.COMM_WORLD.Split(MPI.COMM_WORLD.rank//ncpu, 0)
                 )
             for n, ncpu in zip(sizes, ncpus)

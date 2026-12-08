@@ -90,7 +90,17 @@ class SpectralGrid(object):
         *aliasing_stragegy*, see :ref:`Keeping It Real`.  As a good
         rule of thumb, for anti-aliasing, *sdims* should be odd, and
         *pdims* should be 3/2 *sdims* (rounded up).
+
+        Grids which are even and untruncated (*sdims* = *pdims*) in any
+        direction are not recommended, and issue a warning: use *sdims*
+        = *pdims* - 1 instead.
         """
+        if aliasing_strategy!='truncate':
+            warnings.warn(
+                "Aliasing strategies other than truncate are "
+                "not supported except for testing purposes.  See "
+                "the manual for why you don't want to do this."
+                )
         self._aliasing_strategy = aliasing_strategy
         #: The MPI communicator to use for array operations
         self.comm = comm
@@ -109,6 +119,30 @@ class SpectralGrid(object):
             warnings.warn(
                 "Truncating to an even number of modes in y: "
                 "see the manual for why you don't want to do this"
+                )
+        if self.sdims[0] == self.pdims[0] and self.sdims[0] % 2 == 0:
+            warnings.warn(
+                "An even, untruncated grid in x (sdims = pdims = "
+                f"{self.sdims[0]}) is not recommended: use sdims = "
+                f"{self.sdims[0]-1}, pdims = {self.pdims[0]} instead.  "
+                "See the manual for why.",
+                stacklevel=2,
+                )
+        if self.sdims[1] == self.pdims[1] and self.sdims[1] % 2 == 0:
+            warnings.warn(
+                "An even, untruncated grid in y (sdims = pdims = "
+                f"{self.sdims[1]}) is not recommended: use sdims = "
+                f"{self.sdims[1]-1}, pdims = {self.pdims[1]} instead.  "
+                "See the manual for why.",
+                stacklevel=2,
+                )
+        if self.sdims[2] == self.pdims[2] and self.sdims[2] % 2 == 0:
+            warnings.warn(
+                "An even, untruncated grid in z (sdims = pdims = "
+                f"{self.sdims[2]}) is not recommended: use sdims = "
+                f"{self.sdims[2]-1}, pdims = {self.pdims[2]} instead.  "
+                "See the manual for why.",
+                stacklevel=2,
                 )
         self.setup(cpu_dims)
 
@@ -394,7 +428,7 @@ class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
 
         For example, the call::
 
-            p = PhysicalArray(SpectralGrid(8), (3,))
+            p = PhysicalArray(SpectralGrid(sdims=7, pdims=8), (3,))
 
         will return a new data object with ``p.shape == (3,8,8,8)``
         (when run on a single MPI rank).
@@ -411,7 +445,7 @@ class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
         For a single MPI rank, the following is equivalent to the
         previous example::
 
-            p = PhysicalArray(SpectralGrid(8), numpy.zeros((3,8,8,8))
+            p = PhysicalArray(SpectralGrid(sdims=7, pdims=8), numpy.zeros((3,8,8,8))
 
         With more than one MPI rank, this code will not work, because
         the passed data is sized to the global mesh, not the local
@@ -514,6 +548,11 @@ class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
                  axis=-1,
                  norm='forward',
                  )
+        if self.grid._aliasing_strategy == 'truncate':
+            # The kz Nyquist mode (only stored if z is untruncated).  The
+            # Nyquist modes in x and y are removed below.
+            if M[2] == N[2] and N[2] % 2 == 0:
+                t1[..., N[2]//2] = 0
         t1 = numpy.ascontiguousarray(t1)
         t2 = numpy.zeros(
             t1.shape[:-3]
@@ -553,7 +592,7 @@ class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
                 t3[..., :, N[1]//2, :] = \
                   t3[..., :, N[1]//2, :] + t3[..., :, -(N[1]//2), :]
         elif self.grid._aliasing_strategy == 'truncate':
-            if M[1] > N[1] and N[1] % 2 == 0:
+            if N[1] % 2 == 0:
                 t3[..., :, N[1]//2, :] = 0
         t3 = numpy.ascontiguousarray(t3)
         t4 = numpy.zeros(
@@ -584,7 +623,7 @@ class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
                 t5[..., N[0]//2, :, :] = \
                   t5[..., N[0]//2, :, :] + t5[..., -(N[0]//2), :, :]
         if self.grid._aliasing_strategy == 'truncate':
-            if M[0] > N[0] and N[0] % 2 == 0:
+            if N[0] % 2 == 0:
                 t5[..., N[0]//2, :, :] = 0
         t5 = t5[..., i0, :, :]
         return SpectralArray(self.grid, numpy.ascontiguousarray(t5))
@@ -639,10 +678,10 @@ class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
         So, for example, the normal way to create a
         :class:`SpectralArray` would be::
 
-            s = SpectralArray(SpectralGrid(8), (3,))
+            s = SpectralArray(SpectralGrid(sdims=7, pdims=8), (3,))
 
         which, on a single MPI rank, will return a new data object with
-        ``s.shape == (3,8,8,5)``.
+        ``s.shape == (3,7,7,4)``.
         """
         try:
             if shape_or_data.shape[-3:] != grid.k.shape[1:]:
@@ -897,24 +936,19 @@ class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
 
         For a discrete Fourier transform, Parseval's Theorem states
         that the square of the :math:`L_2` norm in physical space and
-        spectral space are the same, with the following weighting:
-
-        .. math::
-        
-            \sum_{i=1}^{N} f_{i}
-            = \hat{f}_{0} 
-            + 2 \sum_{i=0}^{\left(N-1\right)/2} \hat{f}_{i} + \hat{f}_{-i}
-
-        when :math:`N` is odd, and
+        spectral space are the same.  Since only the :math:`k_z \ge 0`
+        half of the modes is stored, the modes with :math:`k_z > 0` are
+        weighted by two to account for their conjugates at :math:`-k_z`:
 
         .. math::
 
-            \sum_{i=1}^{N} f_{i}
-            = \hat{f}_{0} 
-            + 2 \sum_{i=0}^{\left(N-1\right)/2} \hat{f}_{i} + \hat{f}_{-i}
-            + \hat{f}_{N/2}
+            \frac{1}{N} \sum_{\mathbf{x}} \left| f(\mathbf{x}) \right|^2
+            = \sum_{k_z = 0} \left| \hat{f}_{\mathbf{k}} \right|^2
+            + 2 \sum_{k_z > 0} \left| \hat{f}_{\mathbf{k}} \right|^2
 
-        when :math:`N` is even.
+        If *sdims* = *pdims* is even in z (which is not recommended, see
+        :ref:`Keeping It Real`), the :math:`k_z = N_z/2` Nyquist mode is
+        its own conjugate, so it is weighted by one, like :math:`k_z = 0`.
         """
         w = 2*numpy.ones(
             self.grid._local_kz_slice.stop
@@ -924,7 +958,7 @@ class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
 
         if self.grid._local_kz_slice.start == 0:
             w[0] = 1
-        
+
         if (self.grid.pdims[2] == self.grid.sdims[2]
             and self.grid.pdims[2] % 2 == 0
             and self.grid._local_kz_slice.stop == self.grid.sdims[2] // 2 + 1):

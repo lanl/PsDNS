@@ -50,10 +50,10 @@ class TestIO(unittest.TestCase):
             serial = os.path.join(d, "serial")
             parallel = os.path.join(d, "parallel")
             if MPI.COMM_WORLD.rank == 0:
-                s = SpectralArray(SpectralGrid(2**4, comm=MPI.COMM_SELF), (3,))
+                s = SpectralArray(SpectralGrid(sdims=2**4-1, pdims=2**4, comm=MPI.COMM_SELF), (3,))
                 s[...] = s.grid.k
                 s.checkpoint(serial)
-            s = SpectralArray(SpectralGrid(2**4), (3,))
+            s = SpectralArray(SpectralGrid(sdims=2**4-1, pdims=2**4), (3,))
             s[...] = s.grid.k
             s.checkpoint(parallel)
             self.assertTrue(filecmp.cmp(serial, parallel))
@@ -64,10 +64,10 @@ class TestIO(unittest.TestCase):
         with MPITemporaryDirectory() as d:
             checkpoint = os.path.join(d, "checkpoint")
             if MPI.COMM_WORLD.rank == 0:
-                s = SpectralArray(SpectralGrid(2**4, comm=MPI.COMM_SELF), (3,))
+                s = SpectralArray(SpectralGrid(sdims=2**4-1, pdims=2**4, comm=MPI.COMM_SELF), (3,))
                 s[...] = s.grid.k
                 s.checkpoint(checkpoint)
-            s = SpectralArray(SpectralGrid(2**4), (3,))
+            s = SpectralArray(SpectralGrid(sdims=2**4-1, pdims=2**4), (3,))
             s.read_checkpoint(checkpoint)
             nptest.assert_allclose(
                 numpy.asarray(s),
@@ -79,11 +79,11 @@ class TestIO(unittest.TestCase):
         """
         with MPITemporaryDirectory() as d:
             checkpoint = os.path.join(d, "checkpoint")
-            s = SpectralArray(SpectralGrid(2**4), (3,))
+            s = SpectralArray(SpectralGrid(sdims=2**4-1, pdims=2**4), (3,))
             s[...] = s.grid.k
             s.checkpoint(checkpoint)
             if MPI.COMM_WORLD.rank == 0:
-                s = SpectralArray(SpectralGrid(2**4, comm=MPI.COMM_SELF), (3,))
+                s = SpectralArray(SpectralGrid(sdims=2**4-1, pdims=2**4, comm=MPI.COMM_SELF), (3,))
                 s.read_checkpoint(checkpoint)
             nptest.assert_allclose(
                 numpy.asarray(s),

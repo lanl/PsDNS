@@ -285,6 +285,19 @@ class NavierStokes(Equation):
         .. math::
 
             \left( \frac{E(\kappa)}{2 \pi \kappa^2} \right)^{1/2}
+
+        The field must be real, so the mode at :math:`-\boldsymbol{k}`
+        must be the conjugate of the mode at :math:`\boldsymbol{k}`.
+        Only :math:`k_z \ge 0` is stored, so this matters only in the
+        :math:`k_z = 0` plane, where both modes of a pair are stored.
+        That plane is gathered onto one rank, the second mode of each
+        pair is overwritten with the conjugate of the first, and the
+        plane is scattered back.
+
+        For even *sdims*, the Nyquist modes (:math:`|k_i| = N_i/2`) are
+        set to zero, since a real Nyquist mode cannot also be
+        divergence-free with respect to its stored wavevector.  Even
+        *sdims* are not recommended (see :ref:`Keeping It Real`).
         """
         u = SpectralArray(grid, (3,))
         k = u.grid.k
@@ -297,11 +310,42 @@ class NavierStokes(Equation):
         alpha = numpy.exp(1j*theta1)*numpy.cos(phi)
         beta = numpy.exp(1j*theta2)*numpy.sin(phi)
 
-        u[0] = numpy.where(k12 == 0, alpha, (alpha*kmag*k[1] + beta*k[0]*k[2])/(kmag*k12))
-        u[1] = numpy.where(k12 == 0, beta, (- alpha*kmag*k[0] + beta*k[1]*k[2])/(kmag*k12))
-        u[2] = numpy.where(k12 == 0, 0, -beta*k12/kmag)
-        u *= numpy.sqrt(numpy.prod(u.grid.dk)*energy(kmag, **params)/(2*numpy.pi*u.grid.k2))
-        u[:,0,0,0] = 0
+        with numpy.errstate(divide='ignore', invalid='ignore'):
+            u[0] = numpy.where(k12 == 0, alpha, (alpha*kmag*k[1] + beta*k[0]*k[2])/(kmag*k12))
+            u[1] = numpy.where(k12 == 0, beta, (- alpha*kmag*k[0] + beta*k[1]*k[2])/(kmag*k12))
+            u[2] = numpy.where(k12 == 0, 0, -beta*k12/kmag)
+            u *= numpy.sqrt(numpy.prod(u.grid.dk)*energy(kmag, **params)/(2*numpy.pi*u.grid.k2))
+        u[:, u.grid.k2 == 0] = 0
+
+        # The kz = 0 plane, which is split across the ranks of comm_yx
+        # in ky.  Gather the pieces, and the slices they came from.
+        if grid._local_kz_slice.start == 0:
+            pieces = grid.comm_yx.gather(
+                (grid._local_ky_slice, numpy.asarray(u)[..., 0]), root=0
+                )
+            if grid.comm_yx.rank == 0:
+                nx, ny = grid.sdims[0], grid.sdims[1]
+                plane = numpy.empty((3, nx, ny), dtype=complex)
+                for s, piece in pieces:
+                    plane[..., s] = piece
+                # Indices (i, j) of each mode k in the plane.  The data is
+                # in FFT order, so -k is at index (-i, -j), wrapped around.
+                i, j = numpy.meshgrid(range(nx), range(ny), indexing='ij')
+                mi, mj = -i % nx, -j % ny
+                # Modes which come after their partner -k, in array order.
+                second = i*ny + j > mi*ny + mj
+                plane[..., second] = plane[..., mi[second], mj[second]].conj()
+                pieces = [plane[..., s] for s, piece in pieces]
+            u[..., 0] = grid.comm_yx.scatter(pieces, root=0)
+
+        # The Nyquist modes, for even sdims.  In z, the top stored kz is
+        # only a Nyquist mode if z is also untruncated.
+        if grid.sdims[0] % 2 == 0:
+            u[:, abs(grid.k[0]) == grid.dk[0]*(grid.sdims[0]//2)] = 0
+        if grid.sdims[1] % 2 == 0:
+            u[:, abs(grid.k[1]) == grid.dk[1]*(grid.sdims[1]//2)] = 0
+        if grid.sdims[2] % 2 == 0 and grid.sdims[2] == grid.pdims[2]:
+            u[:, grid.k[2] == grid.dk[2]*(grid.sdims[2]//2)] = 0
 
         return u
 

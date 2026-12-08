@@ -147,14 +147,16 @@ class TestSingleMode(tests.TestCase):
 
         #. **Edge modes.**  These are modes for which both of the
            Hermitian symmetric mode are part of the array, which happens
-           when :math:`m=0` or :math:`2 m = N_z`
-           (eqs. :eq:`edge-zero`-:eq:`edge-nz2`) .  In this case, both
-           modes must be initialized consistently.
+           when :math:`m=0` (eq. :eq:`edge-zero`).  In this case, both
+           modes must be initialized consistently.  (The :math:`2 m =
+           N_z` modes of eq. :eq:`edge-nz2` are Nyquist modes, which are
+           zeroed, see below.)
 
-        #. **Corner modes.**  Hermitian symmetry requires that certain
-           modes (see eq. :eq:`corner`)  be purely real, and the
-           physical space representation is given by equation
-           :eq:`corner-transform`.
+        #. **Corner modes.**  Hermitian symmetry requires that the mode
+           :math:`[0,0,0]` (see eq. :eq:`corner`) be purely real, and
+           the physical space representation is given by equation
+           :eq:`corner-transform`.  The other corner modes are Nyquist
+           modes, which are zeroed, see below.
 
         #. **Truncated modes.** When the physical dimensions are larger
            than the spectral dimensions, certain modes are truncated.
@@ -164,10 +166,11 @@ class TestSingleMode(tests.TestCase):
            spectral space.
 
            Also, with ``aliasing_strategy=truncate`` (see :ref:`Keeping
-           it real`), which is the setting tested in this test, for
-           truncation to an even number of modes, the extra negative
-           mode, :math:`-N_x/2` or :math:`-N_y/2`, is zeroed out, and
-           therefore is tested identically to the truncated mode.
+           it real`), which is the setting tested in this test, for an
+           even number of modes, the extra negative mode,
+           :math:`-N_x/2` or :math:`-N_y/2`, is zeroed out, as is the
+           :math:`N_z/2` mode if :math:`z` is untruncated.  These are
+           therefore tested identically to the truncated modes.
 
            .. note::
 
@@ -181,20 +184,19 @@ class TestSingleMode(tests.TestCase):
         s = SpectralArray(grid)
         p = PhysicalArray(grid)
         theta = grid.comm.bcast(numpy.random.rand())
-        if ((grid.pdims[0] > grid.sdims[0] and abs(2*k) >= grid.sdims[0]) or
-            (grid.pdims[1] > grid.sdims[1] and abs(2*l) >= grid.sdims[1]) or
-            2*m > sdims[2]):
+        if (abs(2*k) >= sdims[0] or
+            abs(2*l) >= sdims[1] or
+            2*m > sdims[2] or
+            2*m == sdims[2] == pdims[2]):
             p[...] = 2*numpy.cos(
                 k*p.grid.x[0]+l*p.grid.x[1]+m*p.grid.x[2]+theta
                 )
             typ = 'trunc'
-        elif ((k == 0 or -2*k == pdims[0]) and
-              (l == 0 or -2*l == pdims[1]) and
-              (m == 0 or 2*m == pdims[2] == sdims[2])):
+        elif k == 0 and l == 0 and m == 0:
             s.set_mode([k, l, m], 1)
             p[...] = numpy.cos(k*p.grid.x[0]+l*p.grid.x[1]+m*p.grid.x[2])
             typ = 'corner'
-        elif m == 0 or 2*m == pdims[2]:
+        elif m == 0:
             s.set_mode([k, l, m], numpy.exp(1j*theta))
             s.set_mode([-k, -l, m], numpy.exp(-1j*theta))
             p[...] = 2*numpy.cos(k*p.grid.x[0]+l*p.grid.x[1]+m*p.grid.x[2]+theta)
@@ -259,18 +261,24 @@ class TestSymmetries(tests.TestCase):
                                     )
 
     def test_z_max(self):
-        r"""Test Hermitian symmetry when z=Nz/2"""
+        r"""Test that the kz Nyquist plane is zero
+
+        For an even, untruncated grid in z, the :math:`k_z = N_z/2`
+        plane is Hermitian symmetric with itself (eq. :eq:`edge-nz2`).
+        With ``aliasing_strategy=truncate`` it is instead zeroed (see
+        :ref:`Keeping It Real`).
+        """
         for sdims, pdims in domains:
             with self.subTest(sdims=sdims, pdims=pdims):
-                if sdims[2] % 2 == 0:
+                if sdims[2] == pdims[2] and sdims[2] % 2 == 0:
                     s = random_spectral_array(SpectralGrid(sdims, pdims))
-                    for k in range(1, sdims[0]//2):
-                        for l in range(1, sdims[1]//2):
+                    for k in range(-(sdims[0]//2), (sdims[0]+1)//2):
+                        for l in range(-(sdims[1]//2), (sdims[1]+1)//2):
                             with self.subTest(k=k, l=l):
                                 with self.rank_zero(s.grid.comm):
-                                    self.assertAlmostEqual(
-                                        s.get_mode([k, l, 0]),
-                                        s.get_mode([-k, -l, 0]).conjugate()
+                                    self.assertEqual(
+                                        s.get_mode([k, l, sdims[2]//2]),
+                                        0
                                         )
 
     def test_real_corners(self):

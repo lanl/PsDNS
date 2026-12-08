@@ -77,6 +77,9 @@ class TestRANS(tests.TestCase):
             finite-thickness shear layer.
         """
         equations = ShearLayer(Re=1e6)
+        # The solution is one-dimensional, so use the smallest odd
+        # number of points in x and z that can be decomposed.
+        n = MPI.COMM_WORLD.size | 1
         t0 = 20.0
         solver = ImplicitEuler(
             dt=0.01,
@@ -84,7 +87,7 @@ class TestRANS(tests.TestCase):
             tfinal=21.0,
             equations=equations,
             ic=equations.exact(
-                SpectralGrid(sdims=[MPI.COMM_WORLD.size, 2**6, MPI.COMM_WORLD.size]), t0
+                SpectralGrid(sdims=[n, 2**6-1, n], pdims=[n, 2**6, n]), t0
                 ).to_spectral(),
         )
         solver.run()
