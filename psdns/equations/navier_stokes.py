@@ -5,6 +5,7 @@ import scipy.special
 
 from psdns import *
 from psdns.equations import Equation
+from psdns.bases import complex_dtype
 
 class NavierStokes(Equation):
     r"""Incompressible Navier-Stokes equations
@@ -325,7 +326,7 @@ class NavierStokes(Equation):
                 )
             if grid.comm_yx.rank == 0:
                 nx, ny = grid.sdims[0], grid.sdims[1]
-                plane = numpy.empty((3, nx, ny), dtype=complex)
+                plane = numpy.empty((3, nx, ny), dtype=complex_dtype)
                 for s, piece in pieces:
                     plane[..., s] = piece
                 # Indices (i, j) of each mode k in the plane.  The data is
