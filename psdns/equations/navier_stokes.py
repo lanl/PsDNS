@@ -1,11 +1,12 @@
 import warnings
 
-import numpy
+import numpy as np
 import scipy.special
 
 from psdns import *
+from psdns.backend import xp as numpy
+from psdns.backend import special, complex_dtype, to_numpy
 from psdns.equations import Equation
-from psdns.bases import complex_dtype
 
 class NavierStokes(Equation):
     r"""Incompressible Navier-Stokes equations
@@ -305,9 +306,9 @@ class NavierStokes(Equation):
         kmag = numpy.sqrt(u.grid.k2)
         k12 = numpy.sqrt(k[0]**2+k[1]**2)
 
-        phi = 2*numpy.pi*numpy.random.random(k.shape[1:])
-        theta1 = 2*numpy.pi*numpy.random.random(k.shape[1:])
-        theta2 = 2*numpy.pi*numpy.random.random(k.shape[1:])
+        phi = 2*numpy.pi*numpy.asarray(np.random.random(k.shape[1:]))
+        theta1 = 2*numpy.pi*numpy.asarray(np.random.random(k.shape[1:]))
+        theta2 = 2*numpy.pi*numpy.asarray(np.random.random(k.shape[1:]))
         alpha = numpy.exp(1j*theta1)*numpy.cos(phi)
         beta = numpy.exp(1j*theta2)*numpy.sin(phi)
 
@@ -322,16 +323,16 @@ class NavierStokes(Equation):
         # in ky.  Gather the pieces, and the slices they came from.
         if grid._local_kz_slice.start == 0:
             pieces = grid.comm_yx.gather(
-                (grid._local_ky_slice, numpy.asarray(u)[..., 0]), root=0
+                (grid._local_ky_slice, to_numpy(u)[..., 0]), root=0
                 )
             if grid.comm_yx.rank == 0:
                 nx, ny = grid.sdims[0], grid.sdims[1]
-                plane = numpy.empty((3, nx, ny), dtype=complex_dtype)
+                plane = np.empty((3, nx, ny), dtype=complex_dtype)
                 for s, piece in pieces:
                     plane[..., s] = piece
                 # Indices (i, j) of each mode k in the plane.  The data is
                 # in FFT order, so -k is at index (-i, -j), wrapped around.
-                i, j = numpy.meshgrid(range(nx), range(ny), indexing='ij')
+                i, j = np.meshgrid(range(nx), range(ny), indexing='ij')
                 mi, mj = -i % nx, -j % ny
                 # Modes which come after their partner -k, in array order.
                 second = i*ny + j > mi*ny + mj
@@ -403,9 +404,9 @@ class NavierStokes(Equation):
           enforce this condition.
         """
         u = PhysicalArray(grid, (3,))
-        u[0] = scipy.special.erf(grid.x[2]/d) \
-          - scipy.special.erf((grid.x[2] - grid.box_size[2]/2) / d) \
-          + scipy.special.erf((grid.x[2] - grid.box_size[2]) / d)
+        u[0] = special.erf(grid.x[2]/d) \
+          - special.erf((grid.x[2] - grid.box_size[2]/2) / d) \
+          + special.erf((grid.x[2] - grid.box_size[2]) / d)
         z = grid.x[2] - grid.box_size[2] / 2
         for A, a, b in modes:
             c = 1 / ( a + b )
@@ -578,12 +579,12 @@ class Boussinesq(RotationalNavierStokes):
         A = 0.1
         k = 1
         kx = ky = 1
-        u[3] = scipy.special.erf(eta/0.1+0.1*numpy.cos(x[0])*numpy.cos(x[1]))-scipy.special.erf(x[2]/0.1)-scipy.special.erf((x[2]-8*numpy.pi)/0.1)
+        u[3] = special.erf(eta/0.1+0.1*numpy.cos(x[0])*numpy.cos(x[1]))-special.erf(x[2]/0.1)-special.erf((x[2]-8*numpy.pi)/0.1)
         s = u.to_spectral()
         s._data = numpy.ascontiguousarray(s._data)
         return s
 
-    def perturbed_interface(self, grid, z, delta1, delta2, profile=scipy.special.erf):
+    def perturbed_interface(self, grid, z, delta1, delta2, profile=special.erf):
         """Creates a perturbed interface.
 
         *z* is the pertubation function.  *delta1* is the width of the
@@ -595,7 +596,7 @@ class Boussinesq(RotationalNavierStokes):
         x1 = u.grid.box_size[2]/2
         x2 = u.grid.box_size[2]
         u[3] = (
-            profile((x[2] - x1 - z[:,:,numpy.newaxis])/delta1)
+            profile((x[2] - x1 - numpy.asarray(z)[:,:,numpy.newaxis])/delta1)
             - profile(x[2]/delta2)
             - profile((x[2] - x2)/delta2)
             )
@@ -614,10 +615,10 @@ class Boussinesq(RotationalNavierStokes):
         z = numpy.zeros(shape=x[0].shape)
         # Since the loop will execute identically on all ranks, rng will
         # generate the same random numbers.
-        rng = numpy.random.default_rng(seed)
+        rng = np.random.default_rng(seed)
         for n in range(kmax):
             for m in range(kmax):
-                k = numpy.sqrt(n**2 + m**2)
+                k = np.sqrt(n**2 + m**2)
                 if k >= kmin and k <= kmax:
                     z += (
                         numpy.cos(2*numpy.pi*(n*x[0]/grid.box_size[0]+rng.random()))
@@ -665,7 +666,7 @@ class SimplifiedSmagorinsky(NavierStokes):
         u = uhat.to_physical()
         vorticity = uhat.curl()
         nu_t = (self.Cs*uhat.grid.dx)**2 \
-            * numpy.sqrt(numpy.sum(vorticity.norm()))
+            * np.sqrt(np.sum(vorticity.norm()))
         nl = numpy.cross(u, vorticity.to_physical(), axis=0)
         nl = PhysicalArray(uhat.grid, nl).to_spectral()
         du = numpy.einsum("ij...,j...->i...", uhat.grid.P, nl)
@@ -725,7 +726,7 @@ class Smagorinsky(SimplifiedSmagorinsky):
     :class:`SimplifiedSmagorinsky` class.
     """
     def rhs(self, time, uhat):
-        dx = numpy.sqrt(numpy.sum(uhat.grid.dx**2)/3)
+        dx = np.sqrt(np.sum(uhat.grid.dx**2)/3)
         u = uhat.to_physical()
         gradu = uhat.grad().to_physical()
         Sij = ((gradu + gradu.transpose(1, 0, 2, 3, 4))/2)

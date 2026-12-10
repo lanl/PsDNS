@@ -17,6 +17,7 @@ from mpi4py import MPI
 import numpy
 
 from psdns import *
+from psdns.backend import xp, to_numpy
 
 
 class Diagnostic(object):
@@ -122,7 +123,7 @@ class StandardDiagnostics(Diagnostic):
 
     def cmax(self, equations, uhat):
         cmax = uhat.grid.comm.reduce(
-            numpy.amax(uhat[3].to_physical()),
+            to_numpy(xp.amax(uhat[3].to_physical())),
             MPI.MAX,
             )
         if uhat.grid.comm.rank == 0:
@@ -342,7 +343,7 @@ class StandardDiagnostics(Diagnostic):
         """
         uu = PhysicalArray(
             uhat.grid,
-            numpy.einsum(
+            xp.einsum(
                 "i...,j...->ij...",
                 uhat.to_physical(),
                 uhat.to_physical()
@@ -359,7 +360,7 @@ class StandardDiagnostics(Diagnostic):
     def H2(self, equations, uhat):
         uu = PhysicalArray(
             uhat.grid,
-            numpy.einsum(
+            xp.einsum(
                 "i...,j...->ij...",
                 uhat.to_physical(),
                 uhat.to_physical()
@@ -377,7 +378,7 @@ class StandardDiagnostics(Diagnostic):
     def H3(self, equations, uhat):
         uu = PhysicalArray(
             uhat.grid,
-            numpy.einsum(
+            xp.einsum(
                 "i...,j...->ij...",
                 uhat.to_physical(),
                 uhat.to_physical()
@@ -423,7 +424,7 @@ class Profiles(Diagnostic):
         if uhat.grid.comm.rank == 0:
             numpy.savetxt(
                 self.outfile,
-                (numpy.vstack([ uhat.grid.x[2,0,0,:], ubar ]
+                (numpy.vstack([ to_numpy(uhat.grid.x[2,0,0,:]), ubar ]
                               + Rij + Rijk )).T,
                 header=self.header.format(time)
                 )
@@ -469,7 +470,7 @@ class DissipationProfiles(Diagnostic):
         if uhat.grid.comm.rank == 0:
             numpy.savetxt(
                 self.outfile,
-                (numpy.vstack([ uhat.grid.x[2,0,0,:], epsij, sum(S), G ])).T,
+                (numpy.vstack([ to_numpy(uhat.grid.x[2,0,0,:]), epsij, sum(S), G ])).T,
                 header=self.header.format(time)
                 )
             self.outfile.write("\n\n")
@@ -505,7 +506,7 @@ class PressureProfiles(Diagnostic):
             numpy.savetxt(
                 self.outfile,
                 numpy.vstack([
-                    uhat.grid.x[2,0,0,:], pbar, pnorm, pu,
+                    to_numpy(uhat.grid.x[2,0,0,:]), pbar, pnorm, pu,
                     press_strain.reshape((self.num_components, -1)) ]).T,
                 header=self.header.format(time)
                 )
@@ -590,19 +591,21 @@ class Spectra(Diagnostic):
         modes of each conjugate pair, so it is weighted by one, as in
         :meth:`~psdns.bases.SpectralArray.norm`.
         """
+        kmag = to_numpy(grid.kmag)
+        kz = to_numpy(grid.k[2])
         nbins = int(grid.kmax/dk)+1
-        bins = (grid.kmag/dk).astype(int).ravel()
-        w = numpy.where(grid.k[2] == 0, 1, 2)
+        bins = (kmag/dk).astype(int).ravel()
+        w = numpy.where(kz == 0, 1, 2)
         if grid.sdims[2] == grid.pdims[2] and grid.sdims[2] % 2 == 0:
-            w = numpy.where(grid.k[2] == grid.dk[2]*(grid.sdims[2]//2), 1, w)
+            w = numpy.where(kz == grid.dk[2]*(grid.sdims[2]//2), 1, w)
         w = w.ravel()
         v = numpy.sum(
-            numpy.asarray(u).reshape((-1,) + grid.kmag.shape), axis=0
+            numpy.asarray(to_numpy(u)).reshape((-1,) + kmag.shape), axis=0
             ).ravel()
         spectrum = grid.comm.reduce(numpy.bincount(bins, w*v, nbins))
         count = grid.comm.reduce(numpy.bincount(bins, w, nbins))
         ksum = grid.comm.reduce(
-            numpy.bincount(bins, w*grid.kmag.ravel(), nbins)
+            numpy.bincount(bins, w*kmag.ravel(), nbins)
             )
         k = numpy.arange(nbins)*dk
         if grid.comm.rank == 0:
@@ -677,8 +680,8 @@ class VTKDump(Diagnostic):
         u = numpy.asarray(uhat.to_physical())
         self.gridToVTK(
             self.filename.format(time=time),
-            uhat.grid.x[0],
-            uhat.grid.x[1],
-            uhat.grid.x[2],
+            to_numpy(uhat.grid.x[0]),
+            to_numpy(uhat.grid.x[1]),
+            to_numpy(uhat.grid.x[2]),
             pointData = dict(zip(self.names, u))
             )

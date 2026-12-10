@@ -25,28 +25,18 @@ referred to as *global*, whereas information about a specific rank is
 *local*.
 """
 from functools import cached_property
-import os
 import pickle
 import warnings
 
-import numpy
+import numpy as np
 
 from mpi4py import MPI
 
-
-#: Floating point precision, selected with the ``PSDNS_PRECISION``
-#: environment variable: ``double`` (the default) or ``single``.
-PRECISION = os.environ.get("PSDNS_PRECISION", "double").lower()
-if PRECISION == "double":
-    real_dtype, complex_dtype, mpi_complex = \
-        numpy.float64, numpy.complex128, MPI.DOUBLE_COMPLEX
-elif PRECISION == "single":
-    real_dtype, complex_dtype, mpi_complex = \
-        numpy.float32, numpy.complex64, MPI.COMPLEX
-else:
-    raise ValueError(
-        f"PSDNS_PRECISION must be 'double' or 'single', not {PRECISION!r}"
-        )
+from psdns import backend
+from psdns.backend import xp as numpy
+from psdns.backend import (
+    real_dtype, complex_dtype, mpi_complex, to_numpy, to_backend
+    )
 
 
 class SpectralGrid(object):
@@ -59,7 +49,7 @@ class SpectralGrid(object):
     is shared among all the data arrays.
     """
     def __init__(
-            self, sdims, pdims=None, box_size=2*numpy.pi,
+            self, sdims, pdims=None, box_size=2*np.pi,
             cpu_dims=(0,0), aliasing_strategy='truncate',
             comm=MPI.COMM_WORLD
             ):
@@ -121,11 +111,11 @@ class SpectralGrid(object):
         #: The MPI communicator to use for array operations
         self.comm = comm
         #: The global size of the mesh in spectral space
-        self.sdims = numpy.broadcast_to(numpy.atleast_1d(sdims), (3,))
+        self.sdims = np.broadcast_to(np.atleast_1d(sdims), (3,))
         #: The global size of the mesh in physical space
-        self.pdims = numpy.broadcast_to(numpy.atleast_1d(pdims), (3,)) \
+        self.pdims = np.broadcast_to(np.atleast_1d(pdims), (3,)) \
             if pdims else self.sdims
-        self.box_size = numpy.broadcast_to(numpy.atleast_1d(box_size), (3,))
+        self.box_size = np.broadcast_to(np.atleast_1d(box_size), (3,))
         if self.sdims[0] < self.pdims[0] and self.sdims[0] % 2 == 0:
             warnings.warn(
                 "Truncating to an even number of modes in x: "
@@ -237,37 +227,40 @@ class SpectralGrid(object):
         #: A 3-tuple with the physical mesh spacing in each dimension
         self.dx = self.box_size/self.pdims
         #: The local physical space mesh
-        self.x = self.dx[:,numpy.newaxis, numpy.newaxis, numpy.newaxis] \
-            * numpy.mgrid[self.local_physical_slice]
-        self.x = self.x.astype(real_dtype)
-        k = numpy.mgrid[self.local_spectral_slice]
-        fftfreq0 = numpy.fft.fftfreq(self.pdims[0], self.dx[0])[
+        # The meshes are computed with NumPy, then converted to the backend.
+        self.x = to_backend((
+            self.dx[:, np.newaxis, np.newaxis, np.newaxis]
+            * np.mgrid[self.local_physical_slice]
+            ).astype(real_dtype))
+        k = np.mgrid[self.local_spectral_slice]
+        fftfreq0 = np.fft.fftfreq(self.pdims[0], self.dx[0])[
             [*range(0, (self.sdims[0]+1)//2), *range(-(self.sdims[0]//2), 0)]
             ]
-        fftfreq1 = numpy.fft.fftfreq(self.pdims[1], self.dx[1])[
+        fftfreq1 = np.fft.fftfreq(self.pdims[1], self.dx[1])[
             [*range(0, (self.sdims[1]+1)//2), *range(-(self.sdims[1]//2), 0)]
             ]
-        rfftfreq = numpy.fft.rfftfreq(
+        rfftfreq = np.fft.rfftfreq(
             self.pdims[2], self.dx[2]
             )[:self.sdims[2]//2+1]
         #: The local spectral space mesh (wavenumbers)
-        self.k = (2*numpy.pi)*numpy.array([
+        k = (2*np.pi)*np.array([
             fftfreq0[k[0]],
             fftfreq1[k[1]],
             rfftfreq[k[2]]
             ]).astype(real_dtype)
+        self.k = to_backend(k)
         # Note, the factor of 2 pi is to get radial frequencies, rather
         # than circular frequencies.
         #: The local wavenumber magnitude squared.
-        self.k2 = numpy.sum(self.k*self.k, axis=0)
+        self.k2 = to_backend(np.sum(k*k, axis=0))
         #: The local wavenumber magnitude.
         self.kmag = numpy.sqrt(self.k2)
         #: The global maximum wavenumber magnitude.
-        self.kmax = 2*numpy.pi*numpy.sqrt(
-            numpy.amax(fftfreq0**2) + numpy.amax(fftfreq1**2)
-            + numpy.amax(rfftfreq**2)
+        self.kmax = 2*np.pi*np.sqrt(
+            np.amax(fftfreq0**2) + np.amax(fftfreq1**2)
+            + np.amax(rfftfreq**2)
             )
-        self.dk = 2*numpy.pi/self.box_size
+        self.dk = 2*np.pi/self.box_size
         s1 = self.sdims[1] // 2 + 1
         aliased_size = self.pdims[1] - self.sdims[1]
         #: A list of MPI data types decomposing z pencils for
@@ -332,10 +325,10 @@ class SpectralGrid(object):
             mpi_complex.Create_indexed(
                 [ self._local_kz_slice.stop - self._local_kz_slice.start ],
                 [ 0 ],
-                ).Create_resized(0, (self._local_kz_slice.stop - self._local_kz_slice.start)*numpy.dtype(complex_dtype).itemsize).Create_indexed(
+                ).Create_resized(0, (self._local_kz_slice.stop - self._local_kz_slice.start)*np.dtype(complex_dtype).itemsize).Create_indexed(
                     [ s1 - s.start, s.stop - s1 ],
                     [ s.start, s1 + aliased_size ],
-                    ).Create_resized(0, self.pdims[1]*(self._local_kz_slice.stop - self._local_kz_slice.start)*numpy.dtype(complex_dtype).itemsize).Create_indexed(
+                    ).Create_resized(0, self.pdims[1]*(self._local_kz_slice.stop - self._local_kz_slice.start)*np.dtype(complex_dtype).itemsize).Create_indexed(
                         [ self._local_x_slice.stop - self._local_x_slice.start ],
                         [ 0 ]
                         ).Commit()
@@ -361,6 +354,49 @@ class SpectralGrid(object):
                 ).Commit()
             for p in x_slices
             ]
+
+    #: When a transpose communicator has a single rank, the data
+    #: exchange is performed locally with array copies, rather than
+    #: with MPI.  For GPU backends, this keeps the data on the
+    #: GPU.  Setting this to ``False`` forces the MPI path (for
+    #: testing).
+    local_transpose = True
+
+    def _alltoall(self, comm, send, sendtypes, recv_shape, recvtypes):
+        """Exchange *send* across *comm*, staged through NumPy buffers.
+
+        Returns a backend array of shape *recv_shape*.
+        """
+        recv = np.zeros(recv_shape, dtype=complex_dtype)
+        count = int(np.prod(send.shape[:-3]))
+        counts = [count] * comm.size
+        displs = [0] * comm.size
+        comm.Alltoallw(
+            [np.ascontiguousarray(to_numpy(send)), counts, displs, sendtypes],
+            [recv, counts, displs, recvtypes],
+            )
+        return to_backend(recv)
+
+    def _ky_truncate(self, a):
+        """Local equivalent of the ky pencil exchange on one rank.
+
+        Keep the retained (positive and negative) ky modes along axis
+        -2 of *a*, dropping the padding modes.
+        """
+        s1 = self.sdims[1] // 2 + 1
+        n2 = self.pdims[1] - (self.sdims[1] - s1)
+        return numpy.concatenate((a[..., :s1, :], a[..., n2:, :]), axis=-2)
+
+    def _ky_pad(self, a):
+        """Inverse of :meth:`_ky_truncate`: zero pad along axis -2."""
+        s1 = self.sdims[1] // 2 + 1
+        n2 = self.pdims[1] - (self.sdims[1] - s1)
+        out = numpy.zeros(
+            a.shape[:-2] + (self.pdims[1], a.shape[-1]), dtype=a.dtype
+            )
+        out[..., :s1, :] = a[..., :s1, :]
+        out[..., n2:, :] = a[..., s1:, :]
+        return out
 
     def __del__(self):
         self.comm_zy.Free()
@@ -425,7 +461,7 @@ class SpectralGrid(object):
                 ]
                 
             
-class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
+class PhysicalArray(np.lib.mixins.NDArrayOperatorsMixin):
     """Array of physical space data
 
     A :class:`PhysicalArray` is a specialized distributed array class
@@ -489,7 +525,7 @@ class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
 
     def __array__(self, dtype=None, copy=None):
         """Return a view of the data as an :class:`numpy.ndarray`."""
-        return numpy.array(self._data, dtype=dtype, copy=copy)
+        return np.array(to_numpy(self._data), dtype=dtype, copy=copy)
 
     def __str__(self):
         return str(self._data)
@@ -508,18 +544,13 @@ class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
         return ret
 
     def __setitem__(self, key, value):
-        self._data[key] = value
+        self._data[key] = backend.unwrap(value)
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
-        inputs = [i._data if isinstance(i, PhysicalArray) else i
-                  for i in inputs]
+        inputs = backend.unwrap(inputs)
         if 'out' in kwargs:
-            kwargs['out'] = tuple(
-                i._data if isinstance(i, SpectralArray)
-                else i
-                for i in kwargs['out']
-                )
-        ret = getattr(ufunc, method)(*inputs, **kwargs)
+            kwargs['out'] = backend.unwrap(kwargs['out'])
+        ret = getattr(backend.ufunc(ufunc), method)(*inputs, **kwargs)
         if method == '__call__':
             # Need additional type and shape checking to see when to
             # return a PhysicalArray, when an ndarray, and when the
@@ -571,15 +602,6 @@ class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
             if M[2] == N[2] and N[2] % 2 == 0:
                 t1[..., N[2]//2] = 0
         t1 = numpy.ascontiguousarray(t1, dtype=complex_dtype)
-        t2 = numpy.zeros(
-            t1.shape[:-3]
-            + (self.grid._local_x_slice.stop
-               - self.grid._local_x_slice.start,
-               self.grid.pdims[1], 
-               self.grid._local_kz_slice.stop
-               - self.grid._local_kz_slice.start),
-            dtype=complex_dtype
-            )
         # Note:
         # 1. The length of count and disp correspond to the number of slabs we
         #    are transferring between (which is the MPI rank).
@@ -591,14 +613,19 @@ class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
         # 4. The offset between each of the count items to be transferred,
         #    which is *count*, is also already embedded in the subarray MPI
         #    datatype.
-        count = numpy.prod(self.shape[:-3], dtype=int)
-        counts = [count] * self.grid.comm_zy.size
-        disp = [0] * self.grid.comm_zy.size
-
-        self.grid.comm_zy.Alltoallw(
-            [t1, counts, disp, self.grid._kz_pencils],
-            [t2, counts, disp, self.grid._y_pencils]
-            )
+        if self.grid.local_transpose and self.grid.comm_zy.size == 1:
+            t2 = t1[..., :self.grid._local_kz_slice.stop]
+        else:
+            t2 = self.grid._alltoall(
+                self.grid.comm_zy, t1, self.grid._kz_pencils,
+                t1.shape[:-3]
+                + (self.grid._local_x_slice.stop
+                   - self.grid._local_x_slice.start,
+                   self.grid.pdims[1],
+                   self.grid._local_kz_slice.stop
+                   - self.grid._local_kz_slice.start),
+                self.grid._y_pencils,
+                )
         t3 = numpy.fft.fft(
                  t2,
                  axis=-2,
@@ -611,24 +638,19 @@ class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
         elif self.grid._aliasing_strategy == 'truncate':
             if N[1] % 2 == 0:
                 t3[..., :, N[1]//2, :] = 0
-        t3 = numpy.ascontiguousarray(t3)
-        t4 = numpy.zeros(
-            t3.shape[:-3]
-            + (self.grid.pdims[0],
-               self.grid._local_ky_slice.stop
-               - self.grid._local_ky_slice.start, 
-               self.grid._local_kz_slice.stop 
-               - self.grid._local_kz_slice.start),
-            dtype=complex_dtype
-            )
-        count = numpy.prod(self.shape[:-3], dtype=int)
-        counts = [count] * self.grid.comm_yx.size
-        disp = [0] * self.grid.comm_yx.size
-
-        self.grid.comm_yx.Alltoallw(
-            [t3, counts, disp, self.grid._ky_pencils],
-            [t4, counts, disp, self.grid._x_pencils]
-            )
+        if self.grid.local_transpose and self.grid.comm_yx.size == 1:
+            t4 = self.grid._ky_truncate(t3)
+        else:
+            t4 = self.grid._alltoall(
+                self.grid.comm_yx, t3, self.grid._ky_pencils,
+                t3.shape[:-3]
+                + (self.grid.pdims[0],
+                   self.grid._local_ky_slice.stop
+                   - self.grid._local_ky_slice.start,
+                   self.grid._local_kz_slice.stop
+                   - self.grid._local_kz_slice.start),
+                self.grid._x_pencils,
+                )
 
         t5 = numpy.fft.fft(
             t4,
@@ -647,23 +669,23 @@ class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
 
     def norm(self):
         """Return the :math:`L_2` norm of the data."""
-        n = self.grid.comm.reduce(numpy.sum(self*self))
+        n = self.grid.comm.reduce(to_numpy(numpy.sum(self*self)))
         if self.grid.comm.rank == 0:
-            n /= numpy.prod(self.grid.pdims)
+            n /= np.prod(self.grid.pdims)
         return n
 
     def average(self):
         """Return the average of the data."""
-        n = self.grid.comm.reduce(numpy.sum(self))
+        n = self.grid.comm.reduce(to_numpy(numpy.sum(self)))
         if self.grid.comm.rank == 0:
-            n /= numpy.prod(self.grid.pdims)
+            n /= np.prod(self.grid.pdims)
         return n
 
     def avg_xy(self, axis=()):
         """Return the data averaged in x-y planes."""
-        n = self.grid.comm.reduce(numpy.sum(self, axis=axis+(-3, -2)))
+        n = self.grid.comm.reduce(to_numpy(numpy.sum(self, axis=axis+(-3, -2))))
         if self.grid.comm.rank == 0:
-            n /= numpy.prod([self.shape[d] for d in axis])*self.grid.pdims[0]*self.grid.pdims[1]
+            n /= np.prod([self.shape[d] for d in axis])*self.grid.pdims[0]*self.grid.pdims[1]
         return n
 
     def disturbance(self):
@@ -678,7 +700,7 @@ class PhysicalArray(numpy.lib.mixins.NDArrayOperatorsMixin):
         return bar, prime
 
 
-class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
+class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
     """Array of spectral space data
 
     A :class:`SpectralArray` is a specialized distributed array class
@@ -720,7 +742,7 @@ class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
 
     def __array__(self, dtype=None, copy=None):
         """Return a view of the data as an :class:`numpy.ndarray`."""
-        return numpy.array(self._data, dtype=dtype, copy=copy)
+        return np.array(to_numpy(self._data), dtype=dtype, copy=copy)
 
     def __str__(self):
         return str(self._data)
@@ -736,7 +758,7 @@ class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
         return ret
 
     def __setitem__(self, key, value):
-        self._data[key] = value
+        self._data[key] = backend.unwrap(value)
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         if method == '__call__':
@@ -745,18 +767,10 @@ class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
             # operation is invalid.
             # There should be a cleaner way to do the following:
             if 'out' in kwargs:
-                kwargs['out'] = tuple(
-                    i._data if isinstance(i, SpectralArray)
-                    else i
-                    for i in kwargs['out']
-                    )
+                kwargs['out'] = backend.unwrap(kwargs['out'])
             return SpectralArray(
                 self.grid,
-                ufunc(
-                    *[i._data if isinstance(i, SpectralArray) else i
-                      for i in inputs],
-                    **kwargs
-                    ),
+                backend.ufunc(ufunc)(*backend.unwrap(inputs), **kwargs),
                 )
         else:
             return NotImplemented
@@ -790,7 +804,7 @@ class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
             self.grid.comm, filename, MPI.MODE_WRONLY | MPI.MODE_CREATE
             )
         fh.Set_view(0, filetype=self._mpi_file_view)
-        fh.Write_all(numpy.ascontiguousarray(self._data, dtype=complex_dtype))
+        fh.Write_all(np.ascontiguousarray(to_numpy(self._data), dtype=complex_dtype))
         fh.Close()
         return self
     
@@ -802,8 +816,12 @@ class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
         """
         fh = MPI.File.Open(self.grid.comm, filename, MPI.MODE_RDONLY)
         fh.Set_view(0, filetype=self._mpi_file_view)
-        fh.Read_all(self._data)
+        buf = self._data if backend.is_numpy \
+            else np.empty(self.shape, dtype=self._data.dtype)
+        fh.Read_all(buf)
         fh.Close()
+        if not backend.is_numpy:
+            self._data[...] = to_backend(buf)
         return self
 
     def copy(self):
@@ -860,28 +878,25 @@ class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
                - self.grid._local_kz_slice.start),
             dtype=complex_dtype
             )
-        s[..., i0, :, :] = self
+        s[..., i0, :, :] = self._data
         if self.grid._aliasing_strategy == 'mpi4py':
             if M[0] > N[0] and N[0] % 2 == 0:
                 s[..., N[0]//2, :, :] *= 0.5
                 s[..., -(N[0]//2), :, :] = s[..., N[0]//2, :, :]
         t1 = numpy.ascontiguousarray(numpy.fft.ifft(s, axis=-3, norm='forward'))
-        t2 = numpy.zeros(
-            self.shape[:-3]
-            + (self.grid._local_x_slice.stop
-               - self.grid._local_x_slice.start,
-               self.grid.pdims[1],
-               self.grid._local_kz_slice.stop
-               - self.grid._local_kz_slice.start),
-            dtype=complex_dtype
-            )
-        count = numpy.prod(self.shape[:-3], dtype=int)
-        counts = [count] * self.grid.comm_yx.size
-        displs = [0] * self.grid.comm_yx.size
-        self.grid.comm_yx.Alltoallw(
-            [t1, counts, displs, self.grid._x_pencils],
-            [t2, counts, displs, self.grid._ky_pencils],
-            )
+        if self.grid.local_transpose and self.grid.comm_yx.size == 1:
+            t2 = self.grid._ky_pad(t1)
+        else:
+            t2 = self.grid._alltoall(
+                self.grid.comm_yx, t1, self.grid._x_pencils,
+                self.shape[:-3]
+                + (self.grid._local_x_slice.stop
+                   - self.grid._local_x_slice.start,
+                   self.grid.pdims[1],
+                   self.grid._local_kz_slice.stop
+                   - self.grid._local_kz_slice.start),
+                self.grid._ky_pencils,
+                )
         if self.grid._aliasing_strategy == 'mpi4py':
             if M[1] > N[1] and N[1] % 2 == 0:
                 t2[..., :, N[1]//2, :] *= 0.5
@@ -891,22 +906,22 @@ class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
             axis=-2,
             norm='forward',
             ))
-        t4 = numpy.zeros(
+        t4_shape = (
             self.shape[:-3]
             + (self.grid._local_x_slice.stop
                - self.grid._local_x_slice.start,
                self.grid._local_y_slice.stop
                - self.grid._local_y_slice.start,
-               self.grid.pdims[2] // 2 + 1),
-            dtype=complex_dtype
+               self.grid.pdims[2] // 2 + 1)
             )
-        count = numpy.prod(self.shape[:-3], dtype=int)
-        counts = [count] * self.grid.comm_zy.size
-        displs = [0] * self.grid.comm_zy.size
-        self.grid.comm_zy.Alltoallw(
-            [t3, counts, displs, self.grid._y_pencils],
-            [t4, counts, displs, self.grid._kz_pencils],
-            )
+        if self.grid.local_transpose and self.grid.comm_zy.size == 1:
+            t4 = numpy.zeros(t4_shape, dtype=complex_dtype)
+            t4[..., :self.grid._local_kz_slice.stop] = t3
+        else:
+            t4 = self.grid._alltoall(
+                self.grid.comm_zy, t3, self.grid._y_pencils,
+                t4_shape, self.grid._kz_pencils,
+                )
         t5 = numpy.fft.irfft(
             t4,
             n=self.grid.x.shape[3],
@@ -981,14 +996,14 @@ class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
             and self.grid._local_kz_slice.stop == self.grid.sdims[2] // 2 + 1):
             w[-1] = 1
 
-        return self.grid.comm.reduce(
+        return self.grid.comm.reduce(to_numpy(
                 numpy.sum(
                     + numpy.sum(
                         w*(self*numpy.conjugate(self)).real,
                         axis=-1
                         )
                     )
-                )
+                ))
 
     def set_mode(self, mode, val):
         """Set a mode based on global array indicies.
@@ -1034,7 +1049,7 @@ class SpectralArray(numpy.lib.mixins.NDArrayOperatorsMixin):
                 ]
         else:
             val = 0
-        return self.grid.comm.reduce(val)
+        return self.grid.comm.reduce(to_numpy(val))
 
     def disturbance(self):
         """Returns the disturbance.
