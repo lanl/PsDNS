@@ -25,6 +25,7 @@ referred to as *global*, whereas information about a specific rank is
 *local*.
 """
 from functools import cached_property
+import numbers
 import pickle
 import warnings
 
@@ -547,10 +548,10 @@ class BackendArray(np.lib.mixins.NDArrayOperatorsMixin):
         return np.array(to_numpy(self._data), dtype=dtype, copy=copy)
 
     def __str__(self):
-        return str(self._data)
+        return str(to_numpy(self._data))
 
     def __repr__(self):
-        return f"{type(self).__name__}({str(self._data)})"
+        return f"{type(self).__name__}({str(self)})"
 
     def __len__(self):
         return len(self._data)
@@ -578,34 +579,90 @@ class BackendArray(np.lib.mixins.NDArrayOperatorsMixin):
         self._data[_unwrap(key)] = _unwrap(value)
 
     def __getattr__(self, name):
-        # Forward other attributes and methods (dtype, astype, ravel,
-        # ...) to the backend array.
+        # Forward other NumPy array attributes and methods (dtype,
+        # astype, ravel, ...) to the backend, or, if the backend does
+        # not provide them, to NumPy, on a copy of the data.
         if name.startswith('__') or name in ('_data', 'grid'):
             raise AttributeError(name)
-        attr = getattr(self._data, name)
+        try:
+            attr = backend.attribute(self._data, name)
+            convert, args_to = (lambda r: r), _unwrap
+        except AttributeError:
+            if backend.is_numpy:
+                raise
+            attr = getattr(to_numpy(self._data), name)
+            convert, args_to = _as_backend, _as_numpy
         if callable(attr):
             def method(*args, **kwargs):
-                return self._wrap(attr(*_unwrap(args), **_unwrap(kwargs)))
+                return self._wrap(
+                    convert(attr(*args_to(args), **args_to(kwargs)))
+                    )
             return method
-        return self._wrap(attr)
+        return self._wrap(convert(attr))
+
+    # __array_ufunc__ and __array_function__ follow the pattern in the
+    # NumPy documentation (the ArrayLike example for
+    # numpy.lib.mixins.NDArrayOperatorsMixin, and "Writing custom array
+    # containers"), including returning NotImplemented for operands of
+    # unknown types, so that other array types can handle the
+    # operation instead.  They differ from it in that:
+    #
+    # * the ufunc or function is looked up in the backend, with NumPy
+    #   (on copies of the data) as the fallback;
+    # * results are returned by _wrap, which subclasses override, rather
+    #   than always as type(self);
+    # * in-place operations (out=...) return the output objects
+    #   themselves, as for NumPy arrays.
+
+    #: Types, besides BackendArray and the backend array type, which
+    #: may be mixed with BackendArray in ufuncs.
+    _HANDLED_TYPES = (np.ndarray, np.generic, numbers.Number)
+
+    def _handles(self, x):
+        return isinstance(
+            x, self._HANDLED_TYPES + (BackendArray, backend.array_type)
+            )
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
-        out = kwargs.get('out')
+        if not all(self._handles(x)
+                   for x in inputs + kwargs.get('out', ())):
+            return NotImplemented
+        out = kwargs.pop('out', None)
         f = backend.ufunc(ufunc)
+        # Outputs that are backend arrays are written in place by the
+        # backend.  Otherwise (NumPy output arrays with another
+        # backend, or ufuncs evaluated by NumPy) the result is copied
+        # into the outputs.
+        native = out is not None and f is not None and all(
+            isinstance(o, BackendArray)
+            or (backend.is_numpy and isinstance(o, np.ndarray))
+            for o in out
+            )
+        if native:
+            kwargs['out'] = _unwrap(out)
         if f is None:
-            if out is not None:
-                return NotImplemented
             ret = _as_backend(
                 getattr(ufunc, method)(*_as_numpy(inputs), **_as_numpy(kwargs))
                 )
         else:
             ret = getattr(f, method)(*_unwrap(inputs), **_unwrap(kwargs))
-        if out is not None:
-            # In-place operation: return the output arrays themselves.
-            return out[0] if len(out) == 1 else out
-        return self._wrap(ret)
+        if out is None:
+            return self._wrap(ret)
+        if not native:
+            for o, r in zip(out, ret if isinstance(ret, tuple) else (ret,)):
+                if isinstance(o, BackendArray):
+                    o._data[...] = r
+                else:
+                    o[...] = to_numpy(r)
+        # In-place operation: return the output arrays themselves.
+        return out[0] if len(out) == 1 else out
 
     def __array_function__(self, func, types, args, kwargs):
+        # *types* are the types of the arguments which implement
+        # __array_function__ (torch tensors do not).
+        if not all(issubclass(t, (BackendArray, np.ndarray, backend.array_type))
+                   for t in types):
+            return NotImplemented
         f = backend.function(func)
         if f is None:
             ret = _as_backend(func(*_as_numpy(args), **_as_numpy(kwargs)))
@@ -700,7 +757,7 @@ class PhysicalArray(BackendArray):
         :meth:`numpy.ndarray.transpose` method.  Note that transposing
         any of the last three dimensions does not make sense.
         """
-        return PhysicalArray(self.grid, self._data.transpose(*indicies))
+        return PhysicalArray(self.grid, xp.transpose(self._data, indicies or None))
 
     def clip(self, min=None, max=None):
         """Returns a copy of the array limited to the specified range
@@ -708,7 +765,7 @@ class PhysicalArray(BackendArray):
         This method returns a copy of the array with the data clipped to
         the range specified by *min* and *max*.
         """
-        return PhysicalArray(self.grid, self._data.clip(min, max))
+        return PhysicalArray(self.grid, xp.clip(self._data, min, max))
  
     def to_spectral(self):
         """Transform to spectral space.
@@ -927,7 +984,7 @@ class SpectralArray(BackendArray):
         fh = MPI.File.Open(self.grid.comm, filename, MPI.MODE_RDONLY)
         fh.Set_view(0, filetype=self._mpi_file_view)
         buf = self._data if backend.is_numpy \
-            else np.empty(self.shape, dtype=self._data.dtype)
+            else np.empty(self.shape, dtype=complex_dtype)
         fh.Read_all(buf)
         fh.Close()
         if not backend.is_numpy:
@@ -936,11 +993,11 @@ class SpectralArray(BackendArray):
 
     def copy(self):
         """Return a copy of the array"""
-        return SpectralArray(self.grid, self._data.copy())
+        return SpectralArray(self.grid, xp.copy(self._data))
 
     def conjugate(self):
         """Return a new array containing the complex conjugate of the data"""
-        return SpectralArray(self.grid, self._data.conjugate())
+        return SpectralArray(self.grid, xp.conjugate(self._data))
 
     @property
     def real(self):
@@ -954,7 +1011,7 @@ class SpectralArray(BackendArray):
             :class:`SpectralArray`, because a :class:`SpectralArray` with
             real data does not make sense.
         """
-        return BackendArray(self._data.real)
+        return BackendArray(xp.real(self._data))
 
     def transpose(self, *indicies):
         """Returns a view of the array with axes transposed
@@ -966,7 +1023,7 @@ class SpectralArray(BackendArray):
         :meth:`numpy.ndarray.transpose` method.  Note that transposing
         any of the last three dimensions does not make sense.
         """
-        return SpectralArray(self.grid, self._data.transpose(*indicies))
+        return SpectralArray(self.grid, xp.transpose(self._data, indicies or None))
 
     def to_physical(self):
         """Transform to physical space.

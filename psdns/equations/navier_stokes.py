@@ -240,7 +240,6 @@ class NavierStokes(Equation):
         u[2] = C*numpy.sin(a*x[0])*numpy.sin(b*x[1])*numpy.cos(c*x[2])
 
         s = u.to_spectral()
-        s._data = numpy.ascontiguousarray(s._data)
         return s
 
     @staticmethod
@@ -415,7 +414,6 @@ class NavierStokes(Equation):
             u[2] = u[2] - A * numpy.exp(-(z/c)**2) \
               * numpy.cos(a*grid.x[0]) * numpy.cos(b*grid.x[1])
         s = u.to_spectral()
-        s._data = numpy.ascontiguousarray(s._data)
         return s
 
 
@@ -579,7 +577,6 @@ class Boussinesq(RotationalNavierStokes):
         kx = ky = 1
         u[3] = scipy.special.erf(eta/0.1+0.1*numpy.cos(x[0])*numpy.cos(x[1]))-scipy.special.erf(x[2]/0.1)-scipy.special.erf((x[2]-8*numpy.pi)/0.1)
         s = u.to_spectral()
-        s._data = numpy.ascontiguousarray(s._data)
         return s
 
     def perturbed_interface(self, grid, z, delta1, delta2, profile=scipy.special.erf):
@@ -599,7 +596,6 @@ class Boussinesq(RotationalNavierStokes):
             - profile((x[2] - x2)/delta2)
             )
         s = u.to_spectral()
-        s._data = numpy.ascontiguousarray(s._data)
         return s
 
     def band(self, grid, kmin, kmax, seed=123):
