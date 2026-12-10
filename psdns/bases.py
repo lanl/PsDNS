@@ -27,6 +27,7 @@ referred to as *global*, whereas information about a specific rank is
 from functools import cached_property
 import numbers
 import pickle
+import textwrap
 import warnings
 
 import numpy as np
@@ -367,13 +368,24 @@ class SpectralGrid(object):
 
         Returns a backend array of shape *recv_shape*.
         """
+        send = np.ascontiguousarray(to_numpy(send))
         recv = np.zeros(recv_shape, dtype=complex_dtype)
         count = int(np.prod(send.shape[:-3]))
-        counts = [count] * comm.size
+        # Open MPI (at least 4.1 and 5.0) copies the part a rank sends
+        # to itself incorrectly, when count > 1 and the datatypes are
+        # not contiguous: the end of the last element is not copied.
+        # So exclude that part from the Alltoallw, and exchange it
+        # with Sendrecv, which is not affected.  (MPICH is fine.)
+        me = comm.rank
+        counts = [0 if i == me else count for i in range(comm.size)]
         displs = [0] * comm.size
         comm.Alltoallw(
-            [np.ascontiguousarray(to_numpy(send)), counts, displs, sendtypes],
+            [send, counts, displs, sendtypes],
             [recv, counts, displs, recvtypes],
+            )
+        comm.Sendrecv(
+            [send, count, sendtypes[me]], me, 0,
+            [recv, count, recvtypes[me]], me, 0,
             )
         return to_backend(recv)
 
@@ -970,6 +982,8 @@ class SpectralArray(BackendArray):
         fh = MPI.File.Open(
             self.grid.comm, filename, MPI.MODE_WRONLY | MPI.MODE_CREATE
             )
+        # MODE_CREATE does not truncate an existing file.
+        fh.Set_size(0)
         fh.Set_view(0, filetype=self._mpi_file_view)
         fh.Write_all(np.ascontiguousarray(to_numpy(self._data), dtype=complex_dtype))
         fh.Close()
