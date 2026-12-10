@@ -3,8 +3,9 @@
 This module provides sample implementations of some classical partial
 differential equations.
 """
+import numpy
+
 from psdns import *
-from psdns.backend import xp as numpy
 from psdns.equations import Equation
 
 

@@ -33,9 +33,8 @@ import numpy as np
 from mpi4py import MPI
 
 from psdns import backend
-from psdns.backend import xp as numpy
 from psdns.backend import (
-    real_dtype, complex_dtype, mpi_complex, to_numpy, to_backend
+    xp, real_dtype, complex_dtype, mpi_complex, to_numpy, to_backend
     )
 
 
@@ -228,7 +227,7 @@ class SpectralGrid(object):
         self.dx = self.box_size/self.pdims
         #: The local physical space mesh
         # The meshes are computed with NumPy, then converted to the backend.
-        self.x = to_backend((
+        self.x = BackendArray((
             self.dx[:, np.newaxis, np.newaxis, np.newaxis]
             * np.mgrid[self.local_physical_slice]
             ).astype(real_dtype))
@@ -248,13 +247,13 @@ class SpectralGrid(object):
             fftfreq1[k[1]],
             rfftfreq[k[2]]
             ]).astype(real_dtype)
-        self.k = to_backend(k)
+        self.k = BackendArray(k)
         # Note, the factor of 2 pi is to get radial frequencies, rather
         # than circular frequencies.
         #: The local wavenumber magnitude squared.
-        self.k2 = to_backend(np.sum(k*k, axis=0))
+        self.k2 = BackendArray(np.sum(k*k, axis=0))
         #: The local wavenumber magnitude.
-        self.kmag = numpy.sqrt(self.k2)
+        self.kmag = np.sqrt(self.k2)
         #: The global maximum wavenumber magnitude.
         self.kmax = 2*np.pi*np.sqrt(
             np.amax(fftfreq0**2) + np.amax(fftfreq1**2)
@@ -385,13 +384,13 @@ class SpectralGrid(object):
         """
         s1 = self.sdims[1] // 2 + 1
         n2 = self.pdims[1] - (self.sdims[1] - s1)
-        return numpy.concatenate((a[..., :s1, :], a[..., n2:, :]), axis=-2)
+        return xp.concatenate((a[..., :s1, :], a[..., n2:, :]), axis=-2)
 
     def _ky_pad(self, a):
         """Inverse of :meth:`_ky_truncate`: zero pad along axis -2."""
         s1 = self.sdims[1] // 2 + 1
         n2 = self.pdims[1] - (self.sdims[1] - s1)
-        out = numpy.zeros(
+        out = xp.zeros(
             a.shape[:-2] + (self.pdims[1], a.shape[-1]), dtype=a.dtype
             )
         out[..., :s1, :] = a[..., :s1, :]
@@ -431,9 +430,9 @@ class SpectralGrid(object):
         Since this is only used by Navier-Stokes operators, it is
         implemented as a cached property.
         """
-        return (numpy.eye(3)[:, :, None, None, None]
+        return (np.eye(3)[:, :, None, None, None]
                 - self.k[None, ...] * self.k[:, None, ...]
-                / numpy.where(self.k2 == 0, 1, self.k2)).astype(real_dtype)
+                / np.where(self.k2 == 0, 1, self.k2)).astype(real_dtype)
 
     @staticmethod
     def decompose(nmodes, ncpus, even=True):
@@ -461,7 +460,161 @@ class SpectralGrid(object):
                 ]
                 
             
-class PhysicalArray(np.lib.mixins.NDArrayOperatorsMixin):
+def _unwrap(a):
+    """Return *a* with array class instances replaced by backend arrays.
+
+    Recurses into lists, tuples and dicts.  NumPy arrays are converted
+    to backend arrays, so that NumPy data can be mixed freely with
+    backend data.
+    """
+    if isinstance(a, BackendArray):
+        return a._data
+    if isinstance(a, np.ndarray):
+        return a if backend.is_numpy else to_backend(a)
+    if isinstance(a, (list, tuple)):
+        return type(a)(_unwrap(i) for i in a)
+    if isinstance(a, dict):
+        return {k: _unwrap(v) for k, v in a.items()}
+    return a
+
+
+def _as_numpy(a):
+    """Return *a* with array class instances and backend arrays
+    replaced by NumPy arrays (recursing into lists, tuples and dicts)."""
+    if isinstance(a, BackendArray):
+        return to_numpy(a._data)
+    if isinstance(a, (list, tuple)):
+        return type(a)(_as_numpy(i) for i in a)
+    if isinstance(a, dict):
+        return {k: _as_numpy(v) for k, v in a.items()}
+    return to_numpy(a)
+
+
+def _as_backend(a):
+    """Inverse of :func:`_as_numpy` for the results of NumPy calls."""
+    if isinstance(a, np.ndarray):
+        return to_backend(a)
+    if isinstance(a, (list, tuple)):
+        return type(a)(_as_backend(i) for i in a)
+    return a
+
+
+class BackendArray(np.lib.mixins.NDArrayOperatorsMixin):
+    """Array of backend data, which behaves like a NumPy array
+
+    A :class:`BackendArray` holds an array of the selected backend
+    (see :mod:`psdns.backend`), and accepts NumPy operators,
+    ufuncs (including :mod:`scipy.special` ufuncs) and functions,
+    which are dispatched to the backend.  So code that uses
+    :class:`BackendArray` objects (and the :class:`PhysicalArray` and
+    :class:`SpectralArray` subclasses) can be written with plain NumPy,
+    whatever the backend.
+
+    Results of operations are returned by :meth:`_wrap`: by default
+    as a :class:`BackendArray`, or as a NumPy scalar for 0-d results.
+    NumPy data mixed with a :class:`BackendArray` is converted to the
+    backend.  Conversion back to NumPy happens through ``__array__``,
+    for example in :func:`numpy.asarray`.
+
+    Functions which the backend does not provide are evaluated by
+    NumPy, on copies of the data.
+
+    The arrays describing a :class:`SpectralGrid`, such as
+    :attr:`SpectralGrid.x` and :attr:`SpectralGrid.k`, are of this
+    type.
+    """
+    def __init__(self, data):
+        #: The backend data array
+        self._data = to_backend(_unwrap(data))
+
+    def _wrap(self, ret):
+        """Return a backend result as the appropriate type."""
+        if isinstance(ret, (list, tuple)):
+            return type(ret)(self._wrap(r) for r in ret)
+        if not isinstance(ret, backend.array_type):
+            return ret
+        if ret.ndim == 0:
+            return to_numpy(ret)[()]
+        return BackendArray(ret)
+
+    @property
+    def shape(self):
+        """The shape of the local data array"""
+        return self._data.shape
+
+    def __array__(self, dtype=None, copy=None):
+        """Return the data as a :class:`numpy.ndarray`."""
+        return np.array(to_numpy(self._data), dtype=dtype, copy=copy)
+
+    def __str__(self):
+        return str(self._data)
+
+    def __repr__(self):
+        return f"{type(self).__name__}({str(self._data)})"
+
+    def __len__(self):
+        return len(self._data)
+
+    def __iter__(self):
+        for i in range(len(self)):
+            yield self[i]
+
+    def __bool__(self):
+        return bool(self._data)
+
+    def __float__(self):
+        return float(to_numpy(self._data))
+
+    def __int__(self):
+        return int(to_numpy(self._data))
+
+    def __complex__(self):
+        return complex(to_numpy(self._data))
+
+    def __getitem__(self, key):
+        return self._wrap(self._data[_unwrap(key)])
+
+    def __setitem__(self, key, value):
+        self._data[_unwrap(key)] = _unwrap(value)
+
+    def __getattr__(self, name):
+        # Forward other attributes and methods (dtype, astype, ravel,
+        # ...) to the backend array.
+        if name.startswith('__') or name in ('_data', 'grid'):
+            raise AttributeError(name)
+        attr = getattr(self._data, name)
+        if callable(attr):
+            def method(*args, **kwargs):
+                return self._wrap(attr(*_unwrap(args), **_unwrap(kwargs)))
+            return method
+        return self._wrap(attr)
+
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        out = kwargs.get('out')
+        f = backend.ufunc(ufunc)
+        if f is None:
+            if out is not None:
+                return NotImplemented
+            ret = _as_backend(
+                getattr(ufunc, method)(*_as_numpy(inputs), **_as_numpy(kwargs))
+                )
+        else:
+            ret = getattr(f, method)(*_unwrap(inputs), **_unwrap(kwargs))
+        if out is not None:
+            # In-place operation: return the output arrays themselves.
+            return out[0] if len(out) == 1 else out
+        return self._wrap(ret)
+
+    def __array_function__(self, func, types, args, kwargs):
+        f = backend.function(func)
+        if f is None:
+            ret = _as_backend(func(*_as_numpy(args), **_as_numpy(kwargs)))
+        else:
+            ret = f(*_unwrap(args), **_unwrap(kwargs))
+        return self._wrap(ret)
+
+
+class PhysicalArray(BackendArray):
     """Array of physical space data
 
     A :class:`PhysicalArray` is a specialized distributed array class
@@ -512,52 +665,30 @@ class PhysicalArray(np.lib.mixins.NDArrayOperatorsMixin):
                         shape_or_data.shape[-3:], grid.x.shape[1:]
                         )
                     )
-            self._data = numpy.asarray(shape_or_data)
+            super().__init__(shape_or_data)
         except AttributeError:
-            self._data = numpy.zeros(
+            super().__init__(xp.zeros(
                 shape=list(shape_or_data)+list(grid.x.shape[1:]),
                 dtype=dtype,
-                )
+                ))
         #: The :class:`SpectralGrid` describing the data
         self.grid = grid
-        #: The shape of the local data array
-        self.shape = self._data.shape
 
-    def __array__(self, dtype=None, copy=None):
-        """Return a view of the data as an :class:`numpy.ndarray`."""
-        return np.array(to_numpy(self._data), dtype=dtype, copy=copy)
+    def _wrap(self, ret):
+        """Return a backend result as the appropriate type.
 
-    def __str__(self):
-        return str(self._data)
-
-    def __repr__(self):
-        return f"PhysicalArray({str(self._data)})"
-
-    def __getitem__(self, key):
-        # Need to add checks for valid extents.  Specifically, for
-        # slices check whether the return type should be a Physical
-        # array or a regular numpy.ndarray.
-        try:
-            ret = PhysicalArray(self.grid, self._data[key])
-        except ValueError:
-            ret = self._data[key]
-        return ret
-
-    def __setitem__(self, key, value):
-        self._data[key] = backend.unwrap(value)
-
-    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
-        inputs = backend.unwrap(inputs)
-        if 'out' in kwargs:
-            kwargs['out'] = backend.unwrap(kwargs['out'])
-        ret = getattr(backend.ufunc(ufunc), method)(*inputs, **kwargs)
-        if method == '__call__':
-            # Need additional type and shape checking to see when to
-            # return a PhysicalArray, when an ndarray, and when the
-            # operation is invalid.
-            return PhysicalArray(self.grid, ret)
-        else:
+        Results with the shape of a physical field (that is, whose
+        last three dimensions match the local physical grid) are
+        returned as a :class:`PhysicalArray`.  Other results (scalars,
+        profiles, and so on) are returned as NumPy data.
+        """
+        if isinstance(ret, (list, tuple)):
+            return type(ret)(self._wrap(r) for r in ret)
+        if not isinstance(ret, backend.array_type):
             return ret
+        if ret.ndim >= 3 and ret.shape[-3:] == self.grid.x.shape[1:]:
+            return PhysicalArray(self.grid, ret)
+        return to_numpy(ret)[()] if ret.ndim == 0 else to_numpy(ret)
 
     def transpose(self, *indicies):
         """Returns a view of the array with axes transposed
@@ -590,8 +721,8 @@ class PhysicalArray(np.lib.mixins.NDArrayOperatorsMixin):
         # Index array which picks out retained modes in a complex transform
         N = self.grid.sdims
         M = self.grid.pdims
-        i0 = numpy.array([*range(0, N[0]//2+1), *range(-((N[0]-1)//2), 0)])
-        t1 = numpy.fft.rfft(
+        i0 = xp.array([*range(0, N[0]//2+1), *range(-((N[0]-1)//2), 0)])
+        t1 = xp.fft.rfft(
                  self._data,
                  axis=-1,
                  norm='forward',
@@ -601,7 +732,7 @@ class PhysicalArray(np.lib.mixins.NDArrayOperatorsMixin):
             # Nyquist modes in x and y are removed below.
             if M[2] == N[2] and N[2] % 2 == 0:
                 t1[..., N[2]//2] = 0
-        t1 = numpy.ascontiguousarray(t1, dtype=complex_dtype)
+        t1 = xp.ascontiguousarray(t1, dtype=complex_dtype)
         # Note:
         # 1. The length of count and disp correspond to the number of slabs we
         #    are transferring between (which is the MPI rank).
@@ -626,7 +757,7 @@ class PhysicalArray(np.lib.mixins.NDArrayOperatorsMixin):
                    - self.grid._local_kz_slice.start),
                 self.grid._y_pencils,
                 )
-        t3 = numpy.fft.fft(
+        t3 = xp.fft.fft(
                  t2,
                  axis=-2,
                  norm='forward',
@@ -652,7 +783,7 @@ class PhysicalArray(np.lib.mixins.NDArrayOperatorsMixin):
                 self.grid._x_pencils,
                 )
 
-        t5 = numpy.fft.fft(
+        t5 = xp.fft.fft(
             t4,
             axis=-3,
             norm='forward',
@@ -665,25 +796,25 @@ class PhysicalArray(np.lib.mixins.NDArrayOperatorsMixin):
             if N[0] % 2 == 0:
                 t5[..., N[0]//2, :, :] = 0
         t5 = t5[..., i0, :, :]
-        return SpectralArray(self.grid, numpy.ascontiguousarray(t5))
+        return SpectralArray(self.grid, xp.ascontiguousarray(t5))
 
     def norm(self):
         """Return the :math:`L_2` norm of the data."""
-        n = self.grid.comm.reduce(to_numpy(numpy.sum(self*self)))
+        n = self.grid.comm.reduce(np.sum(self*self))
         if self.grid.comm.rank == 0:
             n /= np.prod(self.grid.pdims)
         return n
 
     def average(self):
         """Return the average of the data."""
-        n = self.grid.comm.reduce(to_numpy(numpy.sum(self)))
+        n = self.grid.comm.reduce(np.sum(self))
         if self.grid.comm.rank == 0:
             n /= np.prod(self.grid.pdims)
         return n
 
     def avg_xy(self, axis=()):
         """Return the data averaged in x-y planes."""
-        n = self.grid.comm.reduce(to_numpy(numpy.sum(self, axis=axis+(-3, -2))))
+        n = self.grid.comm.reduce(np.sum(self, axis=axis+(-3, -2)))
         if self.grid.comm.rank == 0:
             n /= np.prod([self.shape[d] for d in axis])*self.grid.pdims[0]*self.grid.pdims[1]
         return n
@@ -696,11 +827,11 @@ class PhysicalArray(np.lib.mixins.NDArrayOperatorsMixin):
         """
         bar = self.avg_xy()
         bar = self.grid.comm.bcast(bar)
-        prime = self - bar[..., numpy.newaxis, numpy.newaxis, :]
+        prime = self - bar[..., np.newaxis, np.newaxis, :]
         return bar, prime
 
 
-class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
+class SpectralArray(BackendArray):
     """Array of spectral space data
 
     A :class:`SpectralArray` is a specialized distributed array class
@@ -729,51 +860,30 @@ class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
                         shape_or_data.shape[-3:], grid.k.shape[1:]
                         )
                     )
-            self._data = numpy.asarray(shape_or_data)
+            super().__init__(shape_or_data)
         except AttributeError:
-            self._data = numpy.zeros(
+            super().__init__(xp.zeros(
                 shape=list(shape_or_data)+list(grid.k.shape[1:]),
                 dtype=dtype
-                )
+                ))
         #: The :class:`SpectralGrid` describing the data
         self.grid = grid
-        #: The shape of the local data array
-        self.shape = self._data.shape
 
-    def __array__(self, dtype=None, copy=None):
-        """Return a view of the data as an :class:`numpy.ndarray`."""
-        return np.array(to_numpy(self._data), dtype=dtype, copy=copy)
+    def _wrap(self, ret):
+        """Return a backend result as the appropriate type.
 
-    def __str__(self):
-        return str(self._data)
-
-    def __repr__(self):
-        return f"SpectralArray({str(self._data)})"
-
-    def __getitem__(self, key):
-        try:
-            ret = SpectralArray(self.grid, self._data[key])
-        except ValueError:
-            ret = self._data[key]
-        return ret
-
-    def __setitem__(self, key, value):
-        self._data[key] = backend.unwrap(value)
-
-    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
-        if method == '__call__':
-            # Need additional type and shape checking to see when to
-            # return a PhysicalArray, when an ndarray, and when the
-            # operation is invalid.
-            # There should be a cleaner way to do the following:
-            if 'out' in kwargs:
-                kwargs['out'] = backend.unwrap(kwargs['out'])
-            return SpectralArray(
-                self.grid,
-                backend.ufunc(ufunc)(*backend.unwrap(inputs), **kwargs),
-                )
-        else:
-            return NotImplemented
+        Results with the shape of a spectral field (that is, whose
+        last three dimensions match the local spectral grid) are
+        returned as a :class:`SpectralArray`.  Other results (scalars,
+        single modes, and so on) are returned as NumPy data.
+        """
+        if isinstance(ret, (list, tuple)):
+            return type(ret)(self._wrap(r) for r in ret)
+        if not isinstance(ret, backend.array_type):
+            return ret
+        if ret.ndim >= 3 and ret.shape[-3:] == self.grid.k.shape[1:]:
+            return SpectralArray(self.grid, ret)
+        return to_numpy(ret)[()] if ret.ndim == 0 else to_numpy(ret)
 
     @cached_property
     def _mpi_file_view(self):
@@ -840,11 +950,11 @@ class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
 
         .. note::
 
-            The return value is an :class:`numpy.ndarray`, not a
+            The return value is a :class:`BackendArray`, not a
             :class:`SpectralArray`, because a :class:`SpectralArray` with
             real data does not make sense.
         """
-        return self._data.real
+        return BackendArray(self._data.real)
 
     def transpose(self, *indicies):
         """Returns a view of the array with axes transposed
@@ -868,8 +978,8 @@ class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
         """
         N = self.grid.sdims
         M = self.grid.pdims
-        i0 = numpy.array([*range(0, N[0]//2+1), *range(-((N[0]-1)//2), 0)])
-        s = numpy.zeros(
+        i0 = xp.array([*range(0, N[0]//2+1), *range(-((N[0]-1)//2), 0)])
+        s = xp.zeros(
             self.shape[:-3]
             + (self.grid.pdims[0], 
                self.grid._local_ky_slice.stop
@@ -883,7 +993,7 @@ class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
             if M[0] > N[0] and N[0] % 2 == 0:
                 s[..., N[0]//2, :, :] *= 0.5
                 s[..., -(N[0]//2), :, :] = s[..., N[0]//2, :, :]
-        t1 = numpy.ascontiguousarray(numpy.fft.ifft(s, axis=-3, norm='forward'))
+        t1 = xp.ascontiguousarray(xp.fft.ifft(s, axis=-3, norm='forward'))
         if self.grid.local_transpose and self.grid.comm_yx.size == 1:
             t2 = self.grid._ky_pad(t1)
         else:
@@ -901,7 +1011,7 @@ class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
             if M[1] > N[1] and N[1] % 2 == 0:
                 t2[..., :, N[1]//2, :] *= 0.5
                 t2[..., :, -(N[1]//2), :] = t2[..., :, N[1]//2, :]
-        t3 = numpy.ascontiguousarray(numpy.fft.ifft(
+        t3 = xp.ascontiguousarray(xp.fft.ifft(
             t2,
             axis=-2,
             norm='forward',
@@ -915,14 +1025,14 @@ class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
                self.grid.pdims[2] // 2 + 1)
             )
         if self.grid.local_transpose and self.grid.comm_zy.size == 1:
-            t4 = numpy.zeros(t4_shape, dtype=complex_dtype)
+            t4 = xp.zeros(t4_shape, dtype=complex_dtype)
             t4[..., :self.grid._local_kz_slice.stop] = t3
         else:
             t4 = self.grid._alltoall(
                 self.grid.comm_zy, t3, self.grid._y_pencils,
                 t4_shape, self.grid._kz_pencils,
                 )
-        t5 = numpy.fft.irfft(
+        t5 = xp.fft.irfft(
             t4,
             n=self.grid.x.shape[3],
             axis=-1,
@@ -938,7 +1048,7 @@ class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
         the source array has the shape ``[i,j,...,kx,ky,kz]``, the
         returned array has the shape ``[i,j,...,3,kx,ky,kz]``.
         """
-        return 1j*self[..., numpy.newaxis, :, :, :]*self.grid.k
+        return 1j*self[..., np.newaxis, :, :, :]*self.grid.k
 
     def div(self):
         """Return a new array containing the divergence of the data
@@ -952,7 +1062,7 @@ class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
         """
         return SpectralArray(
             self.grid,
-            1j*numpy.einsum("i...,i...->...", self.grid.k, self),
+            1j*np.einsum("i...,i...->...", self.grid.k, self),
             )
 
     def curl(self):
@@ -960,7 +1070,7 @@ class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
         """
         return SpectralArray(
             self.grid,
-            1j*numpy.cross(self.grid.k, self, axis=0),
+            1j*np.cross(self.grid.k, self, axis=0),
             )
 
     def norm(self):
@@ -982,7 +1092,7 @@ class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
         :ref:`Keeping It Real`), the :math:`k_z = N_z/2` Nyquist mode is
         its own conjugate, so it is weighted by one, like :math:`k_z = 0`.
         """
-        w = 2*numpy.ones(
+        w = 2*np.ones(
             self.grid._local_kz_slice.stop
             - self.grid._local_kz_slice.start,
             dtype=int
@@ -996,14 +1106,14 @@ class SpectralArray(np.lib.mixins.NDArrayOperatorsMixin):
             and self.grid._local_kz_slice.stop == self.grid.sdims[2] // 2 + 1):
             w[-1] = 1
 
-        return self.grid.comm.reduce(to_numpy(
-                numpy.sum(
-                    + numpy.sum(
-                        w*(self*numpy.conjugate(self)).real,
+        return self.grid.comm.reduce(
+                np.sum(
+                    + np.sum(
+                        w*(self*np.conjugate(self)).real,
                         axis=-1
                         )
                     )
-                ))
+                )
 
     def set_mode(self, mode, val):
         """Set a mode based on global array indicies.
