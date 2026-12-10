@@ -35,9 +35,7 @@ import numpy as np
 from mpi4py import MPI
 
 from psdns import backend
-from psdns.backend import (
-    xp, real_dtype, complex_dtype, mpi_complex, to_numpy, to_backend
-    )
+from psdns.backend import to_numpy, to_backend
 
 
 class SpectralGrid(object):
@@ -232,7 +230,7 @@ class SpectralGrid(object):
         self.x = BackendArray((
             self.dx[:, np.newaxis, np.newaxis, np.newaxis]
             * np.mgrid[self.local_physical_slice]
-            ).astype(real_dtype))
+            ).astype(backend.real_dtype))
         k = np.mgrid[self.local_spectral_slice]
         fftfreq0 = np.fft.fftfreq(self.pdims[0], self.dx[0])[
             [*range(0, (self.sdims[0]+1)//2), *range(-(self.sdims[0]//2), 0)]
@@ -248,7 +246,7 @@ class SpectralGrid(object):
             fftfreq0[k[0]],
             fftfreq1[k[1]],
             rfftfreq[k[2]]
-            ]).astype(real_dtype)
+            ]).astype(backend.real_dtype)
         self.k = BackendArray(k)
         # Note, the factor of 2 pi is to get radial frequencies, rather
         # than circular frequencies.
@@ -267,7 +265,7 @@ class SpectralGrid(object):
         #: A list of MPI data types decomposing z pencils for
         #: transform to y pencils.  See :ref:`3d-fft`.
         self._kz_pencils = [
-            mpi_complex.Create_subarray(
+            backend.mpi_complex.Create_subarray(
                 [self._local_x_slice.stop 
                  - self._local_x_slice.start,
                  self._local_y_slice.stop 
@@ -287,7 +285,7 @@ class SpectralGrid(object):
         #: A list of MPI data types decomposing y pencils for
         #: transform from z pencils.  See :ref:`3d-fft`.
         self._y_pencils = [
-            mpi_complex.Create_subarray(
+            backend.mpi_complex.Create_subarray(
                 [self._local_x_slice.stop 
                  - self._local_x_slice.start,
                  self.pdims[1],                
@@ -307,7 +305,7 @@ class SpectralGrid(object):
         #: A list of MPI data types decomposing ky pencils for
         #: transform to x pencils.  See :ref:`3d-fft`.
         self._ky_pencils = [
-            mpi_complex.Create_subarray(
+            backend.mpi_complex.Create_subarray(
                 [self._local_x_slice.stop 
                  - self._local_x_slice.start,
                  self.pdims[1],
@@ -323,13 +321,13 @@ class SpectralGrid(object):
                 [0, s.start + (aliased_size if s.start >= s1 else 0), 0]
                 ).Commit()
             if s.stop <= s1 or s.start >= s1 or self.pdims[1] == self.sdims[1] else
-            mpi_complex.Create_indexed(
+            backend.mpi_complex.Create_indexed(
                 [ self._local_kz_slice.stop - self._local_kz_slice.start ],
                 [ 0 ],
-                ).Create_resized(0, (self._local_kz_slice.stop - self._local_kz_slice.start)*np.dtype(complex_dtype).itemsize).Create_indexed(
+                ).Create_resized(0, (self._local_kz_slice.stop - self._local_kz_slice.start)*np.dtype(backend.complex_dtype).itemsize).Create_indexed(
                     [ s1 - s.start, s.stop - s1 ],
                     [ s.start, s1 + aliased_size ],
-                    ).Create_resized(0, self.pdims[1]*(self._local_kz_slice.stop - self._local_kz_slice.start)*np.dtype(complex_dtype).itemsize).Create_indexed(
+                    ).Create_resized(0, self.pdims[1]*(self._local_kz_slice.stop - self._local_kz_slice.start)*np.dtype(backend.complex_dtype).itemsize).Create_indexed(
                         [ self._local_x_slice.stop - self._local_x_slice.start ],
                         [ 0 ]
                         ).Commit()
@@ -338,7 +336,7 @@ class SpectralGrid(object):
         #: A list of MPI data types decomposing x pencils for
         #: transform from ky pencils.  See :ref:`3d-fft`.
         self._x_pencils = [
-            mpi_complex.Create_subarray(
+            backend.mpi_complex.Create_subarray(
                 [self.pdims[0],
                  self._local_ky_slice.stop
                  - self._local_ky_slice.start, 
@@ -369,7 +367,7 @@ class SpectralGrid(object):
         Returns a backend array of shape *recv_shape*.
         """
         send = np.ascontiguousarray(to_numpy(send))
-        recv = np.zeros(recv_shape, dtype=complex_dtype)
+        recv = np.zeros(recv_shape, dtype=backend.complex_dtype)
         count = int(np.prod(send.shape[:-3]))
         # Open MPI (at least 4.1 and 5.0) copies the part a rank sends
         # to itself incorrectly, when count > 1 and the datatypes are
@@ -397,13 +395,13 @@ class SpectralGrid(object):
         """
         s1 = self.sdims[1] // 2 + 1
         n2 = self.pdims[1] - (self.sdims[1] - s1)
-        return xp.concatenate((a[..., :s1, :], a[..., n2:, :]), axis=-2)
+        return backend.xp.concatenate((a[..., :s1, :], a[..., n2:, :]), axis=-2)
 
     def _ky_pad(self, a):
         """Inverse of :meth:`_ky_truncate`: zero pad along axis -2."""
         s1 = self.sdims[1] // 2 + 1
         n2 = self.pdims[1] - (self.sdims[1] - s1)
-        out = xp.zeros(
+        out = backend.xp.zeros(
             a.shape[:-2] + (self.pdims[1], a.shape[-1]), dtype=a.dtype
             )
         out[..., :s1, :] = a[..., :s1, :]
@@ -445,7 +443,7 @@ class SpectralGrid(object):
         """
         return (np.eye(3)[:, :, None, None, None]
                 - self.k[None, ...] * self.k[:, None, ...]
-                / np.where(self.k2 == 0, 1, self.k2)).astype(real_dtype)
+                / np.where(self.k2 == 0, 1, self.k2)).astype(backend.real_dtype)
 
     @staticmethod
     def decompose(nmodes, ncpus, even=True):
@@ -689,7 +687,7 @@ class PhysicalArray(BackendArray):
     A :class:`PhysicalArray` is a specialized distributed array class
     that holds a tensor data field in its physical space representation.
     """
-    def __init__(self, grid, shape_or_data=(), dtype=real_dtype):
+    def __init__(self, grid, shape_or_data=(), dtype=None):
         """Create a new physical space distributed array
 
         There are two ways to create a :class:`PhysicalArray`.  In both
@@ -699,7 +697,8 @@ class PhysicalArray(BackendArray):
         shape of the data tensor.  So ``shape_or_data=()`` (the default)
         will result in a scalar array, ``shape_or_data=(3,)`` a vector
         of length 3, etc.  A data type can be provided in the *dtype*
-        argument.
+        argument (the default is the real type of the selected precision,
+        see :mod:`psdns.backend`).
 
         For example, the call::
 
@@ -736,9 +735,9 @@ class PhysicalArray(BackendArray):
                     )
             super().__init__(shape_or_data)
         except AttributeError:
-            super().__init__(xp.zeros(
+            super().__init__(backend.xp.zeros(
                 shape=list(shape_or_data)+list(grid.x.shape[1:]),
-                dtype=dtype,
+                dtype=backend.real_dtype if dtype is None else dtype,
                 ))
         #: The :class:`SpectralGrid` describing the data
         self.grid = grid
@@ -769,7 +768,7 @@ class PhysicalArray(BackendArray):
         :meth:`numpy.ndarray.transpose` method.  Note that transposing
         any of the last three dimensions does not make sense.
         """
-        return PhysicalArray(self.grid, xp.transpose(self._data, indicies or None))
+        return PhysicalArray(self.grid, backend.xp.transpose(self._data, indicies or None))
 
     def clip(self, min=None, max=None):
         """Returns a copy of the array limited to the specified range
@@ -777,7 +776,7 @@ class PhysicalArray(BackendArray):
         This method returns a copy of the array with the data clipped to
         the range specified by *min* and *max*.
         """
-        return PhysicalArray(self.grid, xp.clip(self._data, min, max))
+        return PhysicalArray(self.grid, backend.xp.clip(self._data, min, max))
  
     def to_spectral(self):
         """Transform to spectral space.
@@ -790,8 +789,8 @@ class PhysicalArray(BackendArray):
         # Index array which picks out retained modes in a complex transform
         N = self.grid.sdims
         M = self.grid.pdims
-        i0 = xp.array([*range(0, N[0]//2+1), *range(-((N[0]-1)//2), 0)])
-        t1 = xp.fft.rfft(
+        i0 = backend.xp.array([*range(0, N[0]//2+1), *range(-((N[0]-1)//2), 0)])
+        t1 = backend.xp.fft.rfft(
                  self._data,
                  axis=-1,
                  norm='forward',
@@ -801,7 +800,7 @@ class PhysicalArray(BackendArray):
             # Nyquist modes in x and y are removed below.
             if M[2] == N[2] and N[2] % 2 == 0:
                 t1[..., N[2]//2] = 0
-        t1 = xp.ascontiguousarray(t1, dtype=complex_dtype)
+        t1 = backend.xp.ascontiguousarray(t1, dtype=backend.complex_dtype)
         # Note:
         # 1. The length of count and disp correspond to the number of slabs we
         #    are transferring between (which is the MPI rank).
@@ -826,7 +825,7 @@ class PhysicalArray(BackendArray):
                    - self.grid._local_kz_slice.start),
                 self.grid._y_pencils,
                 )
-        t3 = xp.fft.fft(
+        t3 = backend.xp.fft.fft(
                  t2,
                  axis=-2,
                  norm='forward',
@@ -852,7 +851,7 @@ class PhysicalArray(BackendArray):
                 self.grid._x_pencils,
                 )
 
-        t5 = xp.fft.fft(
+        t5 = backend.xp.fft.fft(
             t4,
             axis=-3,
             norm='forward',
@@ -865,7 +864,7 @@ class PhysicalArray(BackendArray):
             if N[0] % 2 == 0:
                 t5[..., N[0]//2, :, :] = 0
         t5 = t5[..., i0, :, :]
-        return SpectralArray(self.grid, xp.ascontiguousarray(t5))
+        return SpectralArray(self.grid, backend.xp.ascontiguousarray(t5))
 
     def norm(self):
         """Return the :math:`L_2` norm of the data."""
@@ -906,13 +905,14 @@ class SpectralArray(BackendArray):
     A :class:`SpectralArray` is a specialized distributed array class
     that holds a tensor data field in its spectral space representation.
     """
-    def __init__(self, grid, shape_or_data=(), dtype=complex_dtype):
+    def __init__(self, grid, shape_or_data=(), dtype=None):
         """Create a new physical space distributed array
 
         :class:`SpectralArray` supports the same two methods of object
         creation as :class:`PhysicalArray`, with the differences that
         the data shape will be be determined by the local spectral
-        dimensions, and the default data type is complex.
+        dimensions, and the default data type is the complex type of
+        the selected precision.
 
         So, for example, the normal way to create a
         :class:`SpectralArray` would be::
@@ -931,9 +931,9 @@ class SpectralArray(BackendArray):
                     )
             super().__init__(shape_or_data)
         except AttributeError:
-            super().__init__(xp.zeros(
+            super().__init__(backend.xp.zeros(
                 shape=list(shape_or_data)+list(grid.k.shape[1:]),
-                dtype=dtype
+                dtype=backend.complex_dtype if dtype is None else dtype
                 ))
         #: The :class:`SpectralGrid` describing the data
         self.grid = grid
@@ -961,7 +961,7 @@ class SpectralArray(BackendArray):
         Return a MPI data type which represents the view of the local
         spectral data in a MPI data file.
         """
-        return mpi_complex.Create_subarray(
+        return backend.mpi_complex.Create_subarray(
             [ self.grid.sdims[0],
               self.grid.sdims[1],
               self.grid.sdims[2]//2+1 ],
@@ -985,7 +985,7 @@ class SpectralArray(BackendArray):
         # MODE_CREATE does not truncate an existing file.
         fh.Set_size(0)
         fh.Set_view(0, filetype=self._mpi_file_view)
-        fh.Write_all(np.ascontiguousarray(to_numpy(self._data), dtype=complex_dtype))
+        fh.Write_all(np.ascontiguousarray(to_numpy(self._data), dtype=backend.complex_dtype))
         fh.Close()
         return self
     
@@ -998,7 +998,7 @@ class SpectralArray(BackendArray):
         fh = MPI.File.Open(self.grid.comm, filename, MPI.MODE_RDONLY)
         fh.Set_view(0, filetype=self._mpi_file_view)
         buf = self._data if backend.is_numpy \
-            else np.empty(self.shape, dtype=complex_dtype)
+            else np.empty(self.shape, dtype=backend.complex_dtype)
         fh.Read_all(buf)
         fh.Close()
         if not backend.is_numpy:
@@ -1007,11 +1007,11 @@ class SpectralArray(BackendArray):
 
     def copy(self):
         """Return a copy of the array"""
-        return SpectralArray(self.grid, xp.copy(self._data))
+        return SpectralArray(self.grid, backend.xp.copy(self._data))
 
     def conjugate(self):
         """Return a new array containing the complex conjugate of the data"""
-        return SpectralArray(self.grid, xp.conjugate(self._data))
+        return SpectralArray(self.grid, backend.xp.conjugate(self._data))
 
     @property
     def real(self):
@@ -1025,7 +1025,7 @@ class SpectralArray(BackendArray):
             :class:`SpectralArray`, because a :class:`SpectralArray` with
             real data does not make sense.
         """
-        return BackendArray(xp.real(self._data))
+        return BackendArray(backend.xp.real(self._data))
 
     def transpose(self, *indicies):
         """Returns a view of the array with axes transposed
@@ -1037,7 +1037,7 @@ class SpectralArray(BackendArray):
         :meth:`numpy.ndarray.transpose` method.  Note that transposing
         any of the last three dimensions does not make sense.
         """
-        return SpectralArray(self.grid, xp.transpose(self._data, indicies or None))
+        return SpectralArray(self.grid, backend.xp.transpose(self._data, indicies or None))
 
     def to_physical(self):
         """Transform to physical space.
@@ -1049,22 +1049,22 @@ class SpectralArray(BackendArray):
         """
         N = self.grid.sdims
         M = self.grid.pdims
-        i0 = xp.array([*range(0, N[0]//2+1), *range(-((N[0]-1)//2), 0)])
-        s = xp.zeros(
+        i0 = backend.xp.array([*range(0, N[0]//2+1), *range(-((N[0]-1)//2), 0)])
+        s = backend.xp.zeros(
             self.shape[:-3]
             + (self.grid.pdims[0], 
                self.grid._local_ky_slice.stop
                - self.grid._local_ky_slice.start, 
                self.grid._local_kz_slice.stop
                - self.grid._local_kz_slice.start),
-            dtype=complex_dtype
+            dtype=backend.complex_dtype
             )
         s[..., i0, :, :] = self._data
         if self.grid._aliasing_strategy == 'mpi4py':
             if M[0] > N[0] and N[0] % 2 == 0:
                 s[..., N[0]//2, :, :] *= 0.5
                 s[..., -(N[0]//2), :, :] = s[..., N[0]//2, :, :]
-        t1 = xp.ascontiguousarray(xp.fft.ifft(s, axis=-3, norm='forward'))
+        t1 = backend.xp.ascontiguousarray(backend.xp.fft.ifft(s, axis=-3, norm='forward'))
         if self.grid.local_transpose and self.grid.comm_yx.size == 1:
             t2 = self.grid._ky_pad(t1)
         else:
@@ -1082,7 +1082,7 @@ class SpectralArray(BackendArray):
             if M[1] > N[1] and N[1] % 2 == 0:
                 t2[..., :, N[1]//2, :] *= 0.5
                 t2[..., :, -(N[1]//2), :] = t2[..., :, N[1]//2, :]
-        t3 = xp.ascontiguousarray(xp.fft.ifft(
+        t3 = backend.xp.ascontiguousarray(backend.xp.fft.ifft(
             t2,
             axis=-2,
             norm='forward',
@@ -1096,14 +1096,14 @@ class SpectralArray(BackendArray):
                self.grid.pdims[2] // 2 + 1)
             )
         if self.grid.local_transpose and self.grid.comm_zy.size == 1:
-            t4 = xp.zeros(t4_shape, dtype=complex_dtype)
+            t4 = backend.xp.zeros(t4_shape, dtype=backend.complex_dtype)
             t4[..., :self.grid._local_kz_slice.stop] = t3
         else:
             t4 = self.grid._alltoall(
                 self.grid.comm_zy, t3, self.grid._y_pencils,
                 t4_shape, self.grid._kz_pencils,
                 )
-        t5 = xp.fft.irfft(
+        t5 = backend.xp.fft.irfft(
             t4,
             n=self.grid.x.shape[3],
             axis=-1,
