@@ -659,8 +659,11 @@ class SimplifiedSmagorinsky(NavierStokes):
     def rhs(self, time, uhat):
         u = uhat.to_physical()
         vorticity = uhat.curl()
-        nu_t = (self.Cs*uhat.grid.dx)**2 \
-            * numpy.sqrt(numpy.sum(vorticity.norm()))
+        # The filter width, as for Smagorinsky.  norm() is only
+        # returned on the root rank, so broadcast it.
+        dx = numpy.sqrt(numpy.sum(uhat.grid.dx**2)/3)
+        nu_t = (self.Cs*dx)**2 \
+            * numpy.sqrt(uhat.grid.comm.bcast(vorticity.norm()))
         nl = numpy.cross(u, vorticity.to_physical(), axis=0)
         nl = PhysicalArray(uhat.grid, nl).to_spectral()
         du = numpy.einsum("ij...,j...->i...", uhat.grid.P, nl)
