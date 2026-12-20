@@ -86,46 +86,69 @@ class ExactBurgers(Burgers):
     
 
 class TestConvergence(tests.TestCase):
-    """Test convergence for several equation sets
+    """Generic convergence tests
 
-    This class includes convergence tests for several standard PDEs.
-    Currently these are
+    An abstract base class for convergence tests.  It does not contain
+    any tests itself.  Instead, it provides the generic
+    :meth:`spatial_convergence_test` and
+    :meth:`temporal_convergence_test` methods, which are called by the
+    tests in subclasses, such as :class:`TestWave` and
+    :class:`TestBurgers`, for specific equations and exact solutions.
 
-      * Unidirectional wave-eqaution
-      * Viscous Burgers equation
+    In addition to the interface described in :mod:`~psdns.equations`,
+    the *equations* object passed to these methods must include a
+    method :meth:`exact` which takes two arguments, a grid and a
+    time, and returns the exact solution of the equations at the
+    specified grid locations and time.  This exact solution is used
+    both to generate the initial conditions, and to compute the error
+    in the simulated solution.
     """
-    def convergence_test(self, equations, grids, solver_args):
-        """Generic convergence test
+    def error(self, equations, grid, solver_args):
+        """Return the error in a simulation
 
-        An abstract implementation of a convergence test, which runs
-        the *equations* using a :class:`~psdns.integrators.RungeKutta`
-        integrator on each grid in the list *grids*.  *solver_args* is
-        a dictionary containing additional arguments to pass to the
-        integrator.
-
-        In addition to the interface described in
-        :mod:`~psdns.equations`, the *equations* object must include a
-        method :meth:`exact` which takes two arguments, a grid and a
-        time, and returns the exact solution of the equations at the
-        specified grid locations and time.  This exact solution is
-        used both to generate the initial conditions, and to compute
-        the error in the simulated solution.
+        Run the *equations* on *grid* using a
+        :class:`~psdns.integrators.RungeKutta` integrator, with
+        additional arguments *solver_args*, and return the
+        root-mean-square difference between the simulated solution and
+        the exact solution at the grid points.  Since the exact
+        solution is not truncated to the modes of the grid, this is
+        the total error of the simulation.  The error is only returned
+        on the root rank (other ranks return ``None``).
         """
-        errs = []
-        for grid in grids:
-            solver = RungeKutta(
-                equations=equations,
-                ic=equations.exact(grid, 0).to_spectral(),
-                **solver_args,
+        solver = RungeKutta(
+            equations=equations,
+            ic=equations.exact(grid, 0).to_spectral(),
+            **solver_args,
             )
-            solver.run()
-            errs.append(
-#                (solver.uhat.to_physical()
-#                 - equations.exact(solver.uhat.grid, solver.time)).norm(),
-                (solver.uhat
-                 - equations.exact(solver.uhat.grid, solver.time).to_spectral()).norm(),
-                )
+        solver.run()
+        err = (
+            solver.uhat.to_physical()
+            - equations.exact(grid, solver.time)
+            ).norm()
         if MPI.COMM_WORLD.rank == 0:
+            # norm() returns the mean square.
+            return numpy.sqrt(err)
+
+    def spatial_convergence_test(self, equations, grids, solver_args, rate=None):
+        r"""Generic grid convergence test
+
+        Run the *equations* on each grid in the list *grids* (see
+        :meth:`error`) and test the convergence of the error.
+
+        If the expected *rate* is given, the error must decrease
+        monotonically, and the convergence rate per mode on the two
+        finest grids, :math:`\Delta \ln e / \Delta K`, where :math:`K =
+        (N - 1)/2` and :math:`N` is the number of modes in the first
+        direction, must be within 10% of *rate*.  For a solution with
+        Fourier coefficients that decay as :math:`r^{|k|}`, the
+        expected rate is :math:`\ln r`.  If *rate* is not given, the
+        slope of a least squares fit of :math:`\ln e` versus the log of
+        the number of grid points must be less than -1.
+        """
+        errs = [self.error(equations, grid, solver_args) for grid in grids]
+        if MPI.COMM_WORLD.rank != 0:
+            return
+        if rate is None:
             ns = [grid.pdims[0] for grid in grids]
             fit = numpy.poly1d(
                 numpy.polyfit(numpy.log(ns), numpy.log(errs), 1)
@@ -146,8 +169,62 @@ class TestConvergence(tests.TestCase):
                 ax.set_ylabel("Error")
                 ax.legend()
             self.assertLess(fit.coeffs[0], -1)
+            return
+        ns = numpy.array([grid.sdims[0] for grid in grids])
+        Ks = (ns-1)//2
+        observed = numpy.log(errs[-1]/errs[-2])/(Ks[-1]-Ks[-2])
+        with self.subplots() as (fig, ax):
+            ax.semilogy(ns, errs, 'ko', label="Error")
+            ax.semilogy(
+                ns,
+                errs[-1]*numpy.exp(rate*(Ks-Ks[-1])),
+                'r-',
+                label=f"Expected rate {rate:.3f}",
+                )
+            ax.set_xlabel("Number of modes")
+            ax.set_ylabel("Error")
+            ax.set_title(f"Observed rate {observed:.3f}")
+            ax.legend()
+        self.assertTrue(all(numpy.diff(errs) < 0), errs)
+        self.assertLess(abs(observed/rate-1), 0.1, f"rate = {observed}")
 
-    def test_wave(self):
+    def temporal_convergence_test(self, equations, grid, dts, tfinal, order):
+        """Generic time step convergence test
+
+        Run the *equations* on *grid*, which should be fine enough that
+        the spatial error is negligible, to time *tfinal* with each of
+        the time steps in the list *dts* (see :meth:`error`).  The
+        observed order of accuracy between each pair of time steps must
+        be within 5% of *order*.
+        """
+        errs = [
+            self.error(equations, grid, {'dt': dt, 'tfinal': tfinal})
+            for dt in dts
+            ]
+        if MPI.COMM_WORLD.rank != 0:
+            return
+        dts = numpy.asarray(dts)
+        orders = numpy.diff(numpy.log(errs))/numpy.diff(numpy.log(dts))
+        with self.subplots() as (fig, ax):
+            ax.loglog(dts, errs, 'ko', label="Error")
+            ax.loglog(
+                dts,
+                errs[-1]*(dts/dts[-1])**order,
+                'r-',
+                label=f"Order {order}",
+                )
+            ax.set_xlabel("Time step")
+            ax.set_ylabel("Error")
+            ax.set_title(
+                "Observed orders " + ", ".join(f"{p:.3f}" for p in orders)
+                )
+            ax.legend()
+        for p in orders:
+            self.assertLess(abs(p/order-1), 0.05, f"order = {p}")
+
+
+class TestWave(TestConvergence):
+    def test_spatial_convergence(self):
         """Grid convergence for the wave equation
 
         Typical results for the grid convergence of the wave equation
@@ -160,30 +237,32 @@ class TestConvergence(tests.TestCase):
 
         .. _fig-wave:
 
-        .. figure:: fig/test_convergence.TestConvergence.test_wave.png
+        .. figure:: fig/test_convergence.TestWave.test_spatial_convergence.png
 
             Grid convergence of the wave equation
         """
-        self.convergence_test(
+        self.spatial_convergence_test(
             equations=ExactWave(c=[1, 1, 1]),
             grids=[SpectralGrid(sdims=2**n-1, pdims=2**n) for n in range(3, 9)],
             solver_args={'dt': 0.001, 'tfinal': 0.001},
             )
 
-    def test_burgers(self):
+
+class TestBurgers(TestConvergence):
+    def test_spatial_convergence(self):
         """Grid convergence for Burgers equation
 
         Typical results for the grid convergence of Burgers equation
         are shown in :numref:`fig-burgers`.  The results are very
-        similar to those seen for :meth:`test_wave`.
+        similar to those seen for :meth:`TestWave.test_spatial_convergence`.
 
         .. _fig-burgers:
 
-        .. figure:: fig/test_convergence.TestConvergence.test_burgers.png
+        .. figure:: fig/test_convergence.TestBurgers.test_spatial_convergence.png
 
            Grid convergence for Burgers equation
         """
-        self.convergence_test(
+        self.spatial_convergence_test(
             equations=ExactBurgers(),
             grids=[SpectralGrid(sdims=2**n-1, pdims=2**n) for n in range(3, 7)],
             solver_args={'dt': 0.001, 'tfinal': 1.0},
