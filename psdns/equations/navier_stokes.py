@@ -101,7 +101,7 @@ class NavierStokes(Equation):
             & = - \widehat{u_{j}c_{,j}}
         """
         u = uhat[:3].to_physical()
-        nl = self.nonlinear(uhat, u)
+        nl = self.nonlinear(time, uhat, u)
         du = - numpy.einsum("ij...,j...->i...", uhat.grid.P, nl)
         du -= self.nu*uhat.grid.k2*uhat[:3]
 
@@ -112,7 +112,7 @@ class NavierStokes(Equation):
         
         return numpy.concatenate((du, dc))
 
-    def nonlinear(self, uhat, u):
+    def nonlinear(self, time, uhat, u):
         r"""Compute the non-linear term for the Navier-Stokes operator
 
         Return the non-linear operator from the momentume equatiom,
@@ -122,29 +122,33 @@ class NavierStokes(Equation):
         field to be passed in, since it needs to be computed in the
         :meth:`rhs` routine for use in the non-linear terms in the
         scalar equations.
+
+        *time* is the simulation time.  It is not used here, but is
+        passed so that subclasses can add time-dependent terms, such
+        as a forcing, to the non-linear term.
         """
         gradu = uhat[:3].grad().to_physical()
         return PhysicalArray(
             uhat.grid,
             numpy.einsum("j...,ij...->i...", u, gradu)).to_spectral()
 
-    def pressure(self, uhat):
+    def pressure(self, time, uhat):
         """Return the pressure field
 
         Compute the pressure field corresponding to the spectral space
-        velocity field *uhat*, using the Poisson equation in,
-        :eq:`poisson`.
+        velocity field *uhat* at time *time*, using the Poisson equation
+        in, :eq:`poisson`.
         """
         u = uhat[:3].to_physical()
         # Call the NavierStokes method explictly, because for the
         # pressure calculation, even the RotationalNavierStokes class
         # needs to use this version of the non-linear term, otherwise
         # you get dynamic pressure instead.
-        p = self.nonlinear(uhat, u).div() \
+        p = self.nonlinear(time, uhat, u).div() \
           / numpy.where(uhat.grid.k2 == 0, 1, uhat.grid.k2)
         return SpectralArray(uhat.grid, p)
     
-    def press_rapid(self, uhat):
+    def press_rapid(self, time, uhat):
         r"""Compute the rapid pressure
 
         For turbulent flows, we can decompose the flow into a mean and
@@ -195,7 +199,7 @@ class NavierStokes(Equation):
         rhs = - 2 * ( dudz * dwdx + dvdz * dwdy ).to_spectral()
         return - rhs / numpy.where(uhat.grid.k2 == 0, 1, uhat.grid.k2)
 
-    def press_slow(self, uhat):
+    def press_slow(self, time, uhat):
         r"""Compute the slow pressure
 
         This routine takes a spectral space velocity field *uhat* and
@@ -469,7 +473,7 @@ class RotationalNavierStokes(NavierStokes):
         = \left( \delta_{ij} - \frac{k_i k_j}{k^2} \right)
             \widehat{\left( \boldsymbol{u} \times \boldsymbol{\omega}\right)_j}
     """
-    def nonlinear(self, uhat, u):
+    def nonlinear(self, time, uhat, u):
         r"""Compute the rotational Navier-Stokes non-linear term
 
         Returns the non-linear term :math:`\boldsymbol{u} \times
@@ -482,7 +486,7 @@ class RotationalNavierStokes(NavierStokes):
         nl = PhysicalArray(uhat.grid, nl).to_spectral()
         return nl
 
-    def pressure(self, uhat):
+    def pressure(self, time, uhat):
         """Return the pressure field
 
         Compute the pressure field corresponding to the spectral space
@@ -491,7 +495,7 @@ class RotationalNavierStokes(NavierStokes):
         the rotational non-linear term, as that would yield the dynamic
         pressure.
         """
-        return NavierStokes.pressure(self, uhat)
+        return NavierStokes.pressure(self, time, uhat)
     
 
 class Boussinesq(RotationalNavierStokes):
@@ -535,7 +539,7 @@ class Boussinesq(RotationalNavierStokes):
 
         self.g = g
 
-    def nonlinear(self, uhat, u):
+    def nonlinear(self, time, uhat, u):
         r"""Compute the Boussinesq non-linear term.
 
         The numerical implementation is the same as for
@@ -551,19 +555,19 @@ class Boussinesq(RotationalNavierStokes):
             = \left( \frac{k_{i}k_{j}}{k^{2}} - \delta_{ij} \right)
             \left( \widehat{u_{k}u_{j,k}} - \hat{c} g_{j} \right)
         """
-        nl = super().nonlinear(uhat, u)
+        nl = super().nonlinear(time, uhat, u)
         nl[2] -= self.g*uhat[3]
         return nl
 
-    def pressure(self, uhat):
+    def pressure(self, time, uhat):
         u = uhat[:3].to_physical()
-        nl = NavierStokes.nonlinear(self, uhat, u)
+        nl = NavierStokes.nonlinear(self, time, uhat, u)
         nl[2] -= self.g*uhat[3]
         p = nl.div() \
           / numpy.where(uhat.grid.k2 == 0, 1, uhat.grid.k2)
         return SpectralArray(uhat.grid, p)
 
-    def press_buoyant(self, uhat):
+    def press_buoyant(self, time, uhat):
         p = - 1j * uhat.grid.k[2] * uhat[3].disturbance() * self.g \
           / numpy.where(uhat.grid.k2 == 0, 1, uhat.grid.k2)
         return SpectralArray(uhat.grid, p)

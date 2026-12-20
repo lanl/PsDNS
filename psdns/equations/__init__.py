@@ -1,10 +1,11 @@
 r"""Psuedo-spectral implementations of some useful equations
 
 In PsDNS, equations are represented as class objects that implement a
-:meth:`rhs` method.  The :meth:`rhs` method takes one argument,
-*uhat*, which is the solution vector, normally in spectral space
-expressed as a :class:`~psdns.bases.SpectralArray`, and it returns the
-right-hand side vector.  That is, for the PDE
+:meth:`rhs` method.  The :meth:`rhs` method takes two arguments, the
+simulation time, *time*, and *uhat*, which is the solution vector,
+normally in spectral space expressed as a
+:class:`~psdns.bases.SpectralArray`, and it returns the right-hand
+side vector.  That is, for the PDE
 
 .. math::
 
@@ -26,7 +27,7 @@ in the form of stand-alone functions, or class methods.
 """
 class Equation(object):
     """A generic equation base class."""
-    def rhs(self, uhat):
+    def rhs(self, time, uhat):
         """The :meth:`rhs` needs to be implemented in sub-classes."""
         return NotImplemented
 

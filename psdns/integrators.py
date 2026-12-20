@@ -329,10 +329,9 @@ class RungeKutta(Integrator):
         N is the number of sub-steps, and is determined by the length
         of :attr:`a`.
 
-        Note that the solution time also needs to be appropriately
-        advanced in the intermediate steps, but as it is not used
-        (absent a time-dependent forcing), it is neglected in this
-        implementation.
+        The right-hand side of each sub-step is evaluated at the time
+        ``t + c[i] dt``, so time-dependent terms, such as a forcing, are
+        evaluated at the correct intermediate times.
         """
         self.uhat1[...] = self.uhat0[...] = self.uhat
         for a, b, c in zip(self.a, self.b, self.c):

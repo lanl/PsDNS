@@ -494,7 +494,7 @@ class PressureProfiles(Diagnostic):
 
     def diagnostic(self, time, equations, uhat):
         ubar, u = uhat.to_physical().disturbance()
-        pbar, p = getattr(equations, self.press_routine)(uhat).to_physical().disturbance()
+        pbar, p = getattr(equations, self.press_routine)(time, uhat).to_physical().disturbance()
         # Pressure diffusion flux
         pu = (p*u).avg_xy()
         pnorm = (p*p).avg_xy()
