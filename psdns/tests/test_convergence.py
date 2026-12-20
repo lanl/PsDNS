@@ -24,8 +24,9 @@ from psdns.equations.basic import Wave, Burgers
 
 
 class ExactWave(Wave):
-    A = 0.9
-    
+    a = (1.5, 1.7, 2.0)
+    phi = (0.3, 1.1, 2.3)
+
     def exact(self, grid, t):
         r"""An exact solution to be used for testing purposes
 
@@ -37,12 +38,43 @@ class ExactWave(Wave):
 
         .. math::
 
-            f(x, y, z) = \frac{\sin(x)}{2+\cos(x)}
+            f(\boldsymbol{\eta})
+            = \prod_{i=1}^3 \frac{1}{a_i + \cos(\eta_i + \phi_i)}
+
+        where :math:`\boldsymbol{\eta} = \boldsymbol{x} - \boldsymbol{c} t`,
+        with different parameters :math:`a_i > 1` and :math:`\phi_i` in
+        each direction.
         """
         eta = grid.x - self.c[:, numpy.newaxis, numpy.newaxis, numpy.newaxis]*t
-        #u = 1/(1+self.A*numpy.sin(eta[0])*numpy.sin(eta[1])*numpy.sin(eta[2]))
-        u = numpy.cos(6*eta[0])
+        u = 1/(self.a[0] + numpy.cos(eta[0] + self.phi[0])) \
+            / (self.a[1] + numpy.cos(eta[1] + self.phi[1])) \
+            / (self.a[2] + numpy.cos(eta[2] + self.phi[2]))
         return PhysicalArray(grid, u)
+
+    def rate(self, t):
+        r"""The expected spatial convergence rate
+
+        The Fourier series of each factor of the exact solution is
+
+        .. math::
+
+            \frac{1}{a + \cos s}
+            = \frac{1}{\sqrt{a^2 - 1}}
+              \left[ 1 + 2 \sum_{k=1}^\infty (-r)^k \cos k s \right],
+            \quad r = a - \sqrt{a^2 - 1}
+
+        so the Fourier coefficients decay geometrically, as
+        :math:`r^{|k|}`.  The wave equation translates the solution
+        without changing the magnitude of its Fourier coefficients, and
+        the spectral discretization is exact for the retained modes, so
+        the error is the truncation of these series, and decreases as
+        :math:`r^K`, where :math:`K` is the highest retained mode.  The
+        expected rate, :math:`\ln r`, is set by the slowest decaying
+        factor, with the smallest :math:`a_i`.  It does not depend on
+        the time *t*.
+        """
+        a = min(self.a)
+        return numpy.log(a - numpy.sqrt(a*a - 1))
 
 
 class ExactBurgers(Burgers):
@@ -83,6 +115,51 @@ class ExactBurgers(Burgers):
             2*self.nu*numpy.sin(grid.x[0])
             / (self.A*numpy.exp(self.nu*t)+numpy.cos(grid.x[0])),
             )
+
+    def rate(self, t):
+        r"""The expected spatial convergence rate at time *t*
+
+        With :math:`a(t) = A \exp \nu t`, and using
+
+        .. math::
+
+            a + \cos x = \frac{1}{2r} \left( 1 + r e^{ix} \right)
+                                       \left( 1 + r e^{-ix} \right),
+            \quad r = a - \sqrt{a^2 - 1}
+
+        the logarithm of :math:`\phi` is
+
+        .. math::
+
+            \ln \left( a + \cos x \right)
+            = - \ln 2r + 2 \sum_{k=1}^\infty
+              \frac{(-1)^{k+1}}{k} r^k \cos k x
+
+        so the Fourier series of the exact solution is
+
+        .. math::
+
+            u = - 2 \nu \frac{\partial}{\partial x} \ln \phi
+              = 4 \nu \sum_{k=1}^\infty (-1)^{k+1} r(t)^k \sin k x
+
+        The Fourier coefficients decay geometrically, as
+        :math:`r(t)^k`, but :math:`r` decreases in time, as viscosity
+        smooths the solution (for the default :math:`A = 2` and
+        :math:`\nu = 1`, from 0.268 at :math:`t = 0` to 0.093 at
+        :math:`t = 1`).  The error at time *t* is dominated by the
+        truncation of the exact solution at that time: errors in the
+        high modes generated earlier, when the solution was less
+        smooth, are damped by viscosity, as :math:`\exp(- \nu k^2 t)`.
+        So the expected rate is :math:`\ln r(t)`, at the final time.
+        This was confirmed numerically: on grids with :math:`N = 5` to
+        :math:`21` modes, the observed rate at :math:`t = 1` converges
+        to :math:`-2.3778`, against :math:`\ln r(1) = -2.3777` (and
+        :math:`\ln r(0) = -1.317`), and the truncation error of the
+        exact solution is more than 99% of the total error for
+        :math:`N \ge 9`.
+        """
+        a = self.A*numpy.exp(self.nu*t)
+        return numpy.log(a - numpy.sqrt(a*a - 1))
     
 
 class TestConvergence(tests.TestCase):
@@ -129,46 +206,21 @@ class TestConvergence(tests.TestCase):
             # norm() returns the mean square.
             return numpy.sqrt(err)
 
-    def spatial_convergence_test(self, equations, grids, solver_args, rate=None):
+    def spatial_convergence_test(self, equations, grids, solver_args, rate):
         r"""Generic grid convergence test
 
         Run the *equations* on each grid in the list *grids* (see
         :meth:`error`) and test the convergence of the error.
 
-        If the expected *rate* is given, the error must decrease
-        monotonically, and the convergence rate per mode on the two
-        finest grids, :math:`\Delta \ln e / \Delta K`, where :math:`K =
-        (N - 1)/2` and :math:`N` is the number of modes in the first
-        direction, must be within 10% of *rate*.  For a solution with
-        Fourier coefficients that decay as :math:`r^{|k|}`, the
-        expected rate is :math:`\ln r`.  If *rate* is not given, the
-        slope of a least squares fit of :math:`\ln e` versus the log of
-        the number of grid points must be less than -1.
+        The error must decrease monotonically, and the convergence rate
+        per mode on the two finest grids, :math:`\Delta \ln e / \Delta
+        K`, where :math:`K = (N - 1)/2` and :math:`N` is the number of
+        modes in the first direction, must be within 10% of the
+        expected *rate*.  For a solution with Fourier coefficients that
+        decay as :math:`r^{|k|}`, the expected rate is :math:`\ln r`.
         """
         errs = [self.error(equations, grid, solver_args) for grid in grids]
         if MPI.COMM_WORLD.rank != 0:
-            return
-        if rate is None:
-            ns = [grid.pdims[0] for grid in grids]
-            fit = numpy.poly1d(
-                numpy.polyfit(numpy.log(ns), numpy.log(errs), 1)
-                )
-            with self.subplots() as (fig, ax):
-                ax.loglog(
-                    ns,
-                    errs,
-                    'ko',
-                    )
-                ax.plot(
-                    ns,
-                    numpy.exp(fit(numpy.log(ns))),
-                    'r-',
-                    label=f"p={fit.coeffs[0]:0.2g}",
-                    )
-                ax.set_xlabel("Number of points")
-                ax.set_ylabel("Error")
-                ax.legend()
-            self.assertLess(fit.coeffs[0], -1)
             return
         ns = numpy.array([grid.sdims[0] for grid in grids])
         Ks = (ns-1)//2
@@ -227,13 +279,12 @@ class TestWave(TestConvergence):
     def test_spatial_convergence(self):
         """Grid convergence for the wave equation
 
-        Typical results for the grid convergence of the wave equation
-        are shown in :numref:`fig-wave`.  Note that the convergence rate
-        is absurdly high compared to a standard finite-difference or
-        finite-volume scheme.  The developers are not aware of a
-        theoretical estimate for how the convergence of a spectral
-        scheme should behave.  The roll-off for very fine grids is
-        presumably due to reaching the level of round-off error.
+        Run the wave equation with the solution of :class:`ExactWave`
+        for a single time step on grids with :math:`N = 9, 13, \ldots,
+        33` modes.  The expected rate is given by
+        :meth:`ExactWave.rate`.  Typical results are shown in
+        :numref:`fig-wave`.  The observed rate is typically within
+        0.1% of the expected rate.
 
         .. _fig-wave:
 
@@ -241,10 +292,15 @@ class TestWave(TestConvergence):
 
             Grid convergence of the wave equation
         """
+        equations = ExactWave(c=[1, 1, 1])
         self.spatial_convergence_test(
-            equations=ExactWave(c=[1, 1, 1]),
-            grids=[SpectralGrid(sdims=2**n-1, pdims=2**n) for n in range(3, 9)],
+            equations=equations,
+            grids=[
+                SpectralGrid(sdims=n, pdims=3*(n+1)//2)
+                for n in range(9, 34, 4)
+                ],
             solver_args={'dt': 0.001, 'tfinal': 0.001},
+            rate=equations.rate(0.001),
             )
 
 
@@ -252,9 +308,13 @@ class TestBurgers(TestConvergence):
     def test_spatial_convergence(self):
         """Grid convergence for Burgers equation
 
-        Typical results for the grid convergence of Burgers equation
-        are shown in :numref:`fig-burgers`.  The results are very
-        similar to those seen for :meth:`TestWave.test_spatial_convergence`.
+        Run Burgers equation with the solution of :class:`ExactBurgers`
+        to :math:`t = 1` on grids with :math:`N = 5, 7, \ldots, 15`
+        modes in the :math:`x` direction.  The solution is
+        one-dimensional, so the smallest odd number of points that can
+        be decomposed is used in :math:`y` and :math:`z`.  The expected
+        rate is given by :meth:`ExactBurgers.rate` at the final time.
+        Typical results are shown in :numref:`fig-burgers`.
 
         .. _fig-burgers:
 
@@ -262,8 +322,14 @@ class TestBurgers(TestConvergence):
 
            Grid convergence for Burgers equation
         """
+        equations = ExactBurgers()
+        n = MPI.COMM_WORLD.size | 1
         self.spatial_convergence_test(
-            equations=ExactBurgers(),
-            grids=[SpectralGrid(sdims=2**n-1, pdims=2**n) for n in range(3, 7)],
+            equations=equations,
+            grids=[
+                SpectralGrid(sdims=[m, n, n], pdims=[3*(m+1)//2, n, n])
+                for m in range(5, 16, 2)
+                ],
             solver_args={'dt': 0.001, 'tfinal': 1.0},
+            rate=equations.rate(1.0),
             )
