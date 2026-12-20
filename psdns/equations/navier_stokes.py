@@ -140,10 +140,10 @@ class NavierStokes(Equation):
         in, :eq:`poisson`.
         """
         u = uhat[:3].to_physical()
-        # Call the NavierStokes method explictly, because for the
-        # pressure calculation, even the RotationalNavierStokes class
-        # needs to use this version of the non-linear term, otherwise
-        # you get dynamic pressure instead.
+        # Use the non-linear term of the class, so that any terms a
+        # subclass adds to it (such as a forcing) are included.  For
+        # the RotationalNavierStokes class this gives the dynamic
+        # pressure, which that class corrects.
         p = self.nonlinear(time, uhat, u).div() \
           / numpy.where(uhat.grid.k2 == 0, 1, uhat.grid.k2)
         return SpectralArray(uhat.grid, p)
@@ -487,15 +487,23 @@ class RotationalNavierStokes(NavierStokes):
         return nl
 
     def pressure(self, time, uhat):
-        """Return the pressure field
+        r"""Return the pressure field
 
         Compute the pressure field corresponding to the spectral space
-        velocity field *uhat*, using the Poisson equation in,
-        :eq:`poisson`.  Note that the pressure cannot be computed using
-        the rotational non-linear term, as that would yield the dynamic
-        pressure.
+        velocity field *uhat*.  Solving the Poisson equation,
+        :eq:`poisson`, with the rotational non-linear term yields the
+        dynamic pressure, :math:`p + \frac{1}{2} u^2`, so the kinetic
+        energy is subtracted from it.  As for
+        :meth:`NavierStokes.pressure`, the pressure is returned with
+        zero mean.
         """
-        return NavierStokes.pressure(self, time, uhat)
+        u = uhat[:3].to_physical()
+        p = NavierStokes.pressure(self, time, uhat) \
+          - PhysicalArray(uhat.grid, numpy.sum(u*u, axis=0)/2).to_spectral()
+        return SpectralArray(
+            uhat.grid,
+            numpy.where(uhat.grid.k2 == 0, 0, p)
+            )
     
 
 class Boussinesq(RotationalNavierStokes):

@@ -99,7 +99,7 @@ except ImportError:
 from mpi4py import MPI
 
 from psdns import *
-from psdns.equations.navier_stokes import NavierStokes
+from psdns.equations.navier_stokes import NavierStokes, RotationalNavierStokes
 
 
 class ManufacturedSolution(object):
@@ -398,3 +398,24 @@ class TestMMS(tests.TestCase):
             ax.legend()
         self.assertTrue(all(numpy.diff(errs) < 0), errs)
         self.assertLess(abs(rate/expected-1), 0.1, f"rate = {rate}")
+
+
+class ManufacturedRotationalNavierStokes(
+        ManufacturedSolution, RotationalNavierStokes):
+    """Manufactured solution for the
+    :class:`~psdns.equations.navier_stokes.RotationalNavierStokes`
+    class"""
+
+
+class TestMMSRotational(TestMMS):
+    r"""Manufactured-solution verification of the rotational form
+
+    The tests of :class:`TestMMS`, for the
+    :class:`~psdns.equations.navier_stokes.RotationalNavierStokes`
+    class.  The rotational form of the non-linear term differs from
+    the convective form by the gradient :math:`\nabla \frac{1}{2} u^2`,
+    which the projection removes, so the velocity is the same, but
+    :meth:`test_pressure` checks that the static, not the dynamic,
+    pressure is returned.
+    """
+    equations = ManufacturedRotationalNavierStokes
