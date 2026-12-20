@@ -11,7 +11,9 @@ Submodules
 .. toctree::
    :maxdepth: 4
 
+   psdns.tests.test_backend
    psdns.tests.test_convergence
+   psdns.tests.test_diagnostics
    psdns.tests.test_dns
    psdns.tests.test_fft
    psdns.tests.test_mms

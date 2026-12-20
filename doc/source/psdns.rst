@@ -20,6 +20,7 @@ Submodules
 .. toctree::
    :maxdepth: 4
 
+   psdns.backend
    psdns.bases
    psdns.diagnostics
    psdns.integrators
