@@ -288,7 +288,7 @@ class TestConvergence(tests.TestCase):
 
 class TestWave(TestConvergence):
     def test_spatial_convergence(self):
-        """Grid convergence for the wave equation
+        r"""Grid convergence for the wave equation
 
         Run the wave equation with the solution of :class:`ExactWave`
         for a single time step on grids with :math:`N = 9, 13, \ldots,
@@ -346,7 +346,7 @@ class TestWave(TestConvergence):
 
 class TestBurgers(TestConvergence):
     def test_spatial_convergence(self):
-        """Grid convergence for Burgers equation
+        r"""Grid convergence for Burgers equation
 
         Run Burgers equation with the solution of :class:`ExactBurgers`
         to :math:`t = 1` on grids with :math:`N = 5, 7, \ldots, 15`
