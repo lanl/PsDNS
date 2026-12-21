@@ -108,7 +108,7 @@ class NavierStokes(Equation):
         gradc = uhat[3:].grad().to_physical()
         dc = - numpy.einsum("j...,ij...->i...", u, gradc)
         dc = PhysicalArray(uhat.grid, dc).to_spectral()
-        dc -= self.nu/self.Sc*uhat.grid.k2*uhat[3:]
+        dc -= self.D*uhat.grid.k2*uhat[3:]
         
         return numpy.concatenate((du, dc))
 
@@ -122,7 +122,7 @@ class NavierStokes(Equation):
         """
         k2 = uhat.grid.k2[numpy.newaxis]
         return numpy.concatenate(
-            [-self.nu*k2]*3 + [-self.nu/self.Sc*k2]*(uhat.shape[0]-3)
+            [-self.nu*k2]*3 + [-self.D*k2]*(uhat.shape[0]-3)
             )
 
     def nonlinear(self, time, uhat, u):
