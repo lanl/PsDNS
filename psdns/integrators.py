@@ -341,3 +341,94 @@ class RungeKutta(Integrator):
             self.uhat1 += a*self.dt*self.dU
         self.uhat[...] = self.uhat1
         self.time += self.dt
+
+
+class IntegratingFactorRungeKutta(RungeKutta):
+    r"""A Runge-Kutta integrator with an integrating factor
+
+    For equations with a stiff linear term, such as the viscous term of
+    the Navier-Stokes equations,
+
+    .. math::
+
+        \frac{\partial \boldsymbol{U}}{\partial t}
+        = L \boldsymbol{U} + \boldsymbol{N}[\boldsymbol{U}]
+
+    where :math:`L` is diagonal, the time step of an explicit
+    integrator is limited by the stability of the linear term.  The
+    integrating factor :math:`e^{-Lt}` transforms the equations to
+
+    .. math::
+
+        \frac{\partial}{\partial t} \left( e^{-Lt} \boldsymbol{U} \right)
+        = e^{-Lt} \boldsymbol{N}[\boldsymbol{U}]
+
+    so the linear term is integrated exactly, and the stability limit
+    is that of the remaining terms.  This class applies the Runge-Kutta
+    method of :class:`RungeKutta`, with the same coefficients, to the
+    transformed equations (a Lawson method).  With the default
+    coefficients, this is the fourth-order integrating-factor
+    Runge-Kutta method (IFRK4).
+
+    The equations must implement a :meth:`linear` method returning the
+    coefficients of :math:`L` (see :mod:`~psdns.equations`).  The term
+    :math:`\boldsymbol{N}` is computed as the difference between the
+    value returned by :meth:`rhs` and :math:`L \boldsymbol{U}`, so the
+    equations do not need to be split explicitly, and any diagonal
+    :math:`L` gives a consistent method.
+    """
+    def __init__(self, **kwargs):
+        """Return an integrating-factor Runge-Kutta integrator.
+
+        The arguments are the same as for :class:`RungeKutta`.  The
+        stage times *c* must satisfy ``c[i+1] == b[i]``, which is the
+        case for the default coefficients.
+        """
+        super().__init__(**kwargs)
+        if any(c != b for c, b in zip(self.c[1:], self.b)):
+            raise ValueError(
+                "IntegratingFactorRungeKutta requires c[i+1] == b[i]"
+                )
+        #: The coefficients of the linear operator
+        self.L = self.equations.linear(self.uhat)
+        self._factors = {}
+
+    def factor(self, tau):
+        r"""Return the integrating factor, :math:`e^{L \tau}`
+
+        The factors are cached, since only a few values of *tau* are
+        used for a given time step.
+        """
+        if tau not in self._factors:
+            self._factors[tau] = numpy.exp(self.L*tau)
+        return self._factors[tau]
+
+    def step(self):
+        r"""Advance one integrating-factor Runge-Kutta time step.
+
+        In terms of the stage values :math:`U_i` and right-hand sides
+        :math:`N_i = F(U_i) - L U_i`, the method is
+
+        .. math::
+
+            U_{i+1} & = e^{b_i L \Delta t} U^n
+                + b_i \Delta t e^{(b_i - c_i) L \Delta t} N_i \\
+            U^{n+1} & = e^{L \Delta t} U^n
+                + \Delta t \sum_i a_i e^{(1 - c_i) L \Delta t} N_i
+
+        Only factors with non-negative exponents of :math:`L \Delta t`
+        appear, so the factors decay for a dissipative :math:`L`, and
+        cannot overflow.
+        """
+        dt = self.dt
+        self.uhat0[...] = self.uhat
+        self.uhat1[...] = self.factor(dt)*self.uhat0
+        for a, b, c in zip(self.a, self.b, self.c):
+            self.dU = self.equations.rhs(self.time+c*dt, self.uhat) \
+                - self.L*self.uhat
+            if b:
+                self.uhat[...] = self.factor(b*dt)*self.uhat0 \
+                    + b*dt*self.factor((b-c)*dt)*self.dU
+            self.uhat1 += a*dt*self.factor((1-c)*dt)*self.dU
+        self.uhat[...] = self.uhat1
+        self.time += self.dt

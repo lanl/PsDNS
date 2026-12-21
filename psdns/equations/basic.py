@@ -47,6 +47,14 @@ class Wave(Equation):
     def rhs(self, time, uhat):
         return -1j*numpy.tensordot(self.c, uhat.grid.k, 1)*uhat
 
+    def linear(self, uhat):
+        """Return the linear operator
+
+        The wave equation is linear, so the whole right-hand side is
+        returned as the linear operator.
+        """
+        return -1j*numpy.tensordot(self.c, uhat.grid.k, 1)
+
 
 class Burgers(Equation):
     r"""One-dimensional viscous Burgers equation
@@ -74,4 +82,8 @@ class Burgers(Equation):
         u = uhat.to_physical()
         return -1j*uhat.grid.k[0]*(u*u).to_spectral()/2 \
             - uhat.grid.k2*self.nu*uhat
+
+    def linear(self, uhat):
+        """Return the viscous operator, :math:`- \\nu k^2`"""
+        return -self.nu*uhat.grid.k2
 

@@ -180,11 +180,11 @@ class TestConvergence(tests.TestCase):
     both to generate the initial conditions, and to compute the error
     in the simulated solution.
     """
-    def error(self, equations, grid, solver_args):
+    def error(self, equations, grid, solver_args, integrator=RungeKutta):
         """Return the error in a simulation
 
-        Run the *equations* on *grid* using a
-        :class:`~psdns.integrators.RungeKutta` integrator, with
+        Run the *equations* on *grid* using the *integrator* class
+        (by default :class:`~psdns.integrators.RungeKutta`), with
         additional arguments *solver_args*, and return the
         root-mean-square difference between the simulated solution and
         the exact solution at the grid points.  Since the exact
@@ -192,7 +192,7 @@ class TestConvergence(tests.TestCase):
         the total error of the simulation.  The error is only returned
         on the root rank (other ranks return ``None``).
         """
-        solver = RungeKutta(
+        solver = integrator(
             equations=equations,
             ic=equations.exact(grid, 0).to_spectral(),
             **solver_args,
@@ -206,11 +206,14 @@ class TestConvergence(tests.TestCase):
             # norm() returns the mean square.
             return numpy.sqrt(err)
 
-    def spatial_convergence_test(self, equations, grids, solver_args, rate):
+    def spatial_convergence_test(
+            self, equations, grids, solver_args, rate,
+            integrator=RungeKutta):
         r"""Generic grid convergence test
 
-        Run the *equations* on each grid in the list *grids* (see
-        :meth:`error`) and test the convergence of the error.
+        Run the *equations* on each grid in the list *grids* with the
+        *integrator* (see :meth:`error`) and test the convergence of the
+        error.
 
         The error must decrease monotonically, and the convergence rate
         per mode on the two finest grids, :math:`\Delta \ln e / \Delta
@@ -219,7 +222,10 @@ class TestConvergence(tests.TestCase):
         expected *rate*.  For a solution with Fourier coefficients that
         decay as :math:`r^{|k|}`, the expected rate is :math:`\ln r`.
         """
-        errs = [self.error(equations, grid, solver_args) for grid in grids]
+        errs = [
+            self.error(equations, grid, solver_args, integrator)
+            for grid in grids
+            ]
         if MPI.COMM_WORLD.rank != 0:
             return
         ns = numpy.array([grid.sdims[0] for grid in grids])
@@ -240,17 +246,22 @@ class TestConvergence(tests.TestCase):
         self.assertTrue(all(numpy.diff(errs) < 0), errs)
         self.assertLess(abs(observed/rate-1), 0.1, f"rate = {observed}")
 
-    def temporal_convergence_test(self, equations, grid, dts, tfinal, order):
+    def temporal_convergence_test(
+            self, equations, grid, dts, tfinal, order,
+            integrator=RungeKutta):
         """Generic time step convergence test
 
         Run the *equations* on *grid*, which should be fine enough that
         the spatial error is negligible, to time *tfinal* with each of
-        the time steps in the list *dts* (see :meth:`error`).  The
+        the time steps in the list *dts*, using the *integrator* (see
+        :meth:`error`).  The
         observed order of accuracy between each pair of time steps must
         be within 5% of *order*.
         """
         errs = [
-            self.error(equations, grid, {'dt': dt, 'tfinal': tfinal})
+            self.error(
+                equations, grid, {'dt': dt, 'tfinal': tfinal}, integrator
+                )
             for dt in dts
             ]
         if MPI.COMM_WORLD.rank != 0:
@@ -302,6 +313,35 @@ class TestWave(TestConvergence):
             solver_args={'dt': 0.001, 'tfinal': 0.001},
             rate=equations.rate(0.001),
             )
+
+    def test_integrating_factor(self):
+        """The integrating factor integrates the wave equation exactly
+
+        The wave equation is linear, and its whole right-hand side is
+        returned by :meth:`~psdns.equations.basic.Wave.linear`, so
+        :class:`~psdns.integrators.IntegratingFactorRungeKutta`
+        integrates it exactly, for any time step.  Advance the solution
+        of :class:`ExactWave` to :math:`t = 1` in a single step, far
+        beyond the stability limit of
+        :class:`~psdns.integrators.RungeKutta`, and compare to the
+        transform of the exact solution.  The modes of the exact
+        solution beyond the grid alias differently after a translation,
+        so the physical grid is made fine enough (:math:`r^{M-K}
+        \approx 10^{-16}`) that this does not affect the comparison.
+        """
+        equations = ExactWave(c=[1, 1, 1])
+        grid = SpectralGrid(sdims=21, pdims=48)
+        solver = IntegratingFactorRungeKutta(
+            equations=equations,
+            ic=equations.exact(grid, 0).to_spectral(),
+            dt=1.0,
+            tfinal=1.0,
+            )
+        solver.run()
+        err = (solver.uhat - equations.exact(grid, 1.0).to_spectral()).norm()
+        if MPI.COMM_WORLD.rank != 0:
+            return
+        self.assertLess(numpy.sqrt(err), 1e-13)
 
 
 class TestBurgers(TestConvergence):

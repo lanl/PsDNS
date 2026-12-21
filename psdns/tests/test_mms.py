@@ -293,6 +293,34 @@ class TestMMSNavierStokes(TestConvergence):
             order=4,
             )
 
+    def test_temporal_convergence_integrating_factor(self):
+        r"""Temporal convergence with an integrating factor
+
+        As for :meth:`test_temporal_convergence`, but with the
+        :class:`~psdns.integrators.IntegratingFactorRungeKutta`
+        integrator, which is also fourth order, and with
+        :math:`\nu = 1`, so that the viscous term is stiff.  The time
+        steps, :math:`\Delta t = 0.05, 0.025, 0.0125, 0.00625`, are
+        all beyond the stability limit of
+        :class:`~psdns.integrators.RungeKutta` for this case
+        (:math:`\nu k_{max}^2 \Delta t` is between 3.7 and 29), which
+        diverges for all of them.
+        """
+        self.temporal_convergence_test(
+            equations=self.equations(
+                Re=1,
+                a=(3.0, 3.25, 3.5),
+                b=(3.1, 3.3, 3.6),
+                omega=(4.0, 5.2, 6.8),
+                omega_p=4.4,
+                ),
+            grid=SpectralGrid(sdims=29, pdims=45),
+            dts=[0.05, 0.025, 0.0125, 0.00625],
+            tfinal=1.0,
+            order=4,
+            integrator=IntegratingFactorRungeKutta,
+            )
+
     def test_pressure(self):
         r"""Spatial convergence of the pressure
 
