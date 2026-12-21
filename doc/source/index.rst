@@ -20,6 +20,7 @@ diagnostics and new equations sets as quick and intuitive as possibe.
    :maxdepth: 4
 
    usage
+   practices
    fft 
    Reference Guide <psdns>
    
