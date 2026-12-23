@@ -1,16 +1,18 @@
 r"""Code verification by the method of manufactured solutions
 
 The method of manufactured solutions [Oberkampf2010]_ verifies a
-solver against an exact solution of a modified problem.  We choose
-smooth fields, for example a velocity and a pressure, and add to the
-equations the source term which these fields leave as a residual, so
-that the manufactured fields are an exact solution of the forced
-equations.  The solver, started from the manufactured solution, should
-converge to it under grid and time step refinement, at the rate
-expected of the method.
+solver against an exact solution of a modified problem.  Since an
+exact solution of a general PDE may be unavailable, instead we modify
+the problem by adding a source term.  The source term is chosen so
+that the equation is satisfied exactly by an arbitrary smooth field of
+our choice.  The advantage of this approach is that the source term
+can easily be obtained by plugging in any specified solution and
+solving for the residual.  The solver, started from the manufactured
+solution, should converge to it under grid and time step refinement,
+at the rate expected of the method.
 
 This module provides the parts of the method which do not depend on
-the equations, in the :class:`ManufacturedSolution` mixin, which adds a
+the equations in the form of a :class:`ManufacturedSolution` mixin, which adds a
 manufactured solution and its source term to an equation class.  The
 manufactured fields, and the source term for a specific
 set of equations, are defined in a concrete subclass, which inherits
@@ -87,7 +89,8 @@ class ManufacturedSolution(object):
 
         Return the manufactured solution of the equations, a sequence
         of :mod:`sympy` expressions in the coordinates :attr:`x` and the
-        time :attr:`t`, one for each component of the solution.
+        time :attr:`t`, one for each component of the solution.  This
+        routine must be implemented in each concrete subclass.
         """
         raise NotImplementedError
 
@@ -97,7 +100,8 @@ class ManufacturedSolution(object):
         Return the source term which makes the manufactured solution
         *u*, as returned by :meth:`manufactured`, an exact solution of
         the equations, as a sequence of :mod:`sympy` expressions, one
-        for each component of the solution.
+        for each component of the solution.  This routine must be
+        implemented in each concrete subclass.
         """
         raise NotImplementedError
 
@@ -142,4 +146,5 @@ class ManufacturedSolution(object):
         return self.evaluate(self._source, grid, time).to_spectral()
 
     def rhs(self, time, uhat):
+        """The modified right-hand side with the source terms"""
         return super().rhs(time, uhat) + self.forcing(time, uhat.grid)

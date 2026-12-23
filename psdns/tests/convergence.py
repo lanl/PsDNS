@@ -4,11 +4,12 @@ Code verification is the process of showing the correctness of a
 solver by demonstrating that it converges to the exact analytic
 solution under grid and time step refinement.  For PsDNS, this
 formally needs to be done individually for each combination of
-equations and integrator.  This module provides sample studies for
-some basic equations, with standard schemes.  This partly serves as an
-integration test for the psuedo-spectral implementation in the context
-of a full solver.  It also can be used as a template from which users
-can build tests for other solvers.
+equations and integrator that the user wishes to exercise.  This
+module provides sample studies for some basic equations, with standard
+schemes.  This partly serves as an integration test for the
+psuedo-spectral implementation in the context of a full solver.  It
+also can be used as a template from which users can build tests for
+other solvers.
 
 This module provides the generic :class:`TestConvergence` base class.
 The convergence tests for specific equations are with the other tests
@@ -154,8 +155,8 @@ class TestConvergence(tests.TestCase):
             tolerance=0.05):
         r"""Generic grid convergence test
 
-        Run the *equations* on each grid in the list *grids* (see
-        :meth:`error`) and test the convergence of the error.  The
+        Run the *equations* on each grid in the list *grids*
+        and test the convergence of the error.  The
         convergence rate per mode, the slope of :math:`\ln e` as a
         function of :math:`K = (N - 1)/2`, where :math:`N` is the
         number of modes in the first direction, must be within the
@@ -184,7 +185,7 @@ class TestConvergence(tests.TestCase):
         Run the *equations* on *grid*, which should be fine enough that
         the spatial error is negligible, to time *tfinal* with each of
         the time steps in the list *dts*, from the largest to the
-        smallest (see :meth:`error`).  The observed rate, the slope of
+        smallest.  The observed rate, the slope of
         the error as a function of the time step on a log-log scale,
         which is the order of accuracy, must be within the relative
         *tolerance* of the expected *rate* (see :meth:`rate_test`, which
