@@ -210,7 +210,7 @@ class TestStrongScaling(ScalingTest):
 
         .. _fig-strong:
 
-        .. figure:: fig/test_scaling.TestStrongScaling.test_strong_scaling_tgv.png
+        .. figure:: fig/test_scaling.TestStrongScaling.test_strong_scaling_tgv.*
 
             Strong scaling up to 1024 ranks.
         """
@@ -302,7 +302,7 @@ class TestWeakScaling(ScalingTest):
 
     .. _fig-weak:
 
-    .. figure:: fig/test_scaling.TestWeakScaling.test_weak_scaling_tgv.png
+    .. figure:: fig/test_scaling.TestWeakScaling.test_weak_scaling_tgv.*
 
         Weak scaling up to 1024 ranks.
     """
