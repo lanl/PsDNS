@@ -9,6 +9,7 @@ from mpi4py import MPI
 import numpy
 
 from psdns import *
+from psdns import backend
 from psdns.equations.basic import Wave, Burgers
 from psdns.tests.convergence import TestConvergence
 
@@ -158,8 +159,9 @@ class TestWave(TestConvergence):
 
         Run the wave equation with the solution of :class:`ExactWave`
         for a single time step on grids with :math:`N = 9, 13, \ldots,
-        33` modes.  The expected rate is given by
-        :meth:`ExactWave.rate`.  Typical results are shown in
+        33` modes (:math:`N \le 21` in single precision, since the
+        error on finer grids reaches round-off).  The expected rate is
+        given by :meth:`ExactWave.rate`.  Typical results are shown in
         :numref:`fig-wave`.  The observed rate is typically within 1% of
         the expected rate.
 
@@ -170,11 +172,12 @@ class TestWave(TestConvergence):
             Grid convergence of the wave equation
         """
         equations = ExactWave(c=[1, 1, 1])
+        nmax = {'double': 33, 'single': 21}[backend.PRECISION]
         self.spatial_convergence_test(
             equations=equations,
             grids=[
                 SpectralGrid(sdims=n, pdims=3*(n+1)//2)
-                for n in range(9, 34, 4)
+                for n in range(9, nmax+1, 4)
                 ],
             integrator_args={'dt': 0.001, 'tfinal': 0.001},
             rate=equations.rate(0.001),
@@ -187,9 +190,11 @@ class TestBurgers(TestConvergence):
 
         Run Burgers equation with the solution of :class:`ExactBurgers`
         to :math:`t = 1` on grids with :math:`N = 5, 7, \ldots, 15`
-        modes in the :math:`x` direction.  The solution is
-        one-dimensional, so the smallest odd number of points that can
-        be decomposed is used in :math:`y` and :math:`z`.  The expected
+        modes in the :math:`x` direction (:math:`N \le 9` in single
+        precision, since the error on finer grids reaches round-off).
+        The solution is one-dimensional, so the smallest odd number of
+        points that can be decomposed is used in :math:`y` and
+        :math:`z`.  The expected
         rate is given by :meth:`ExactBurgers.rate` at the final time.
         Typical results are shown in :numref:`fig-burgers`.
 
@@ -201,11 +206,12 @@ class TestBurgers(TestConvergence):
         """
         equations = ExactBurgers()
         n = MPI.COMM_WORLD.size | 1
+        mmax = {'double': 15, 'single': 9}[backend.PRECISION]
         self.spatial_convergence_test(
             equations=equations,
             grids=[
                 SpectralGrid(sdims=[m, n, n], pdims=[3*(m+1)//2, n, n])
-                for m in range(5, 16, 2)
+                for m in range(5, mmax+1, 2)
                 ],
             integrator_args={'dt': 0.001, 'tfinal': 1.0},
             rate=equations.rate(1.0),

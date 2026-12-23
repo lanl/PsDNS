@@ -15,6 +15,7 @@ from numpy import testing as nptest
 from mpi4py import MPI
 
 from psdns import *
+from psdns import backend
 from psdns.equations.navier_stokes import NavierStokes, RotationalNavierStokes
 from psdns.tests.convergence import TestConvergence, exponential
 from psdns.tests.mms import ManufacturedSolution, sympy_loaded
@@ -474,9 +475,10 @@ class TestMMSNavierStokes(TestConvergence):
 
         Run the manufactured solution with :math:`\nu = 0.05` to
         :math:`t = 1` on grids with :math:`N = 9, 13, \ldots, 33`
-        modes, with a time step small enough that the time
-        discretization error is negligible.  The expected convergence
-        rate is :math:`\ln r` (see
+        modes (:math:`N \le 21` in single precision, since the error
+        on finer grids reaches round-off), with a time step small
+        enough that the time discretization error is negligible.  The
+        expected convergence rate is :math:`\ln r` (see
         :meth:`~psdns.tests.convergence.TestConvergence.spatial_convergence_test`).
         Typical results are shown in :numref:`fig-mms-spatial`.
 
@@ -502,11 +504,12 @@ class TestMMSNavierStokes(TestConvergence):
             Grid convergence for the manufactured solution
         """
         equations = self.equations(Re=20)
+        nmax = {'double': 33, 'single': 21}[backend.PRECISION]
         self.spatial_convergence_test(
             equations=equations,
             grids=[
                 SpectralGrid(sdims=n, pdims=3*(n+1)//2)
-                for n in range(9, 34, 4)
+                for n in range(9, nmax+1, 4)
                 ],
             integrator_args={'dt': 0.02, 'tfinal': 1.0},
             rate=numpy.log(equations.r),
@@ -519,7 +522,12 @@ class TestMMSNavierStokes(TestConvergence):
         Run a smoother, faster-varying manufactured solution, with
         :math:`\nu = 0.02`, to :math:`t = 1` on a grid with
         :math:`N = 29`, on which the spatial error is negligible, with
-        time steps :math:`\Delta t = 0.1, 0.05, 0.025, 0.0125`.  The
+        time steps :math:`\Delta t = 0.1, 0.05, 0.025, 0.0125`.  In
+        single precision, the errors for these time steps are close to
+        round-off, so the frequencies of the solution are increased by
+        a factor of 3, and the time steps are :math:`\Delta t = 1/10,
+        1/14, 1/20, 1/28, 1/40`, which keeps :math:`\omega \Delta t`
+        small enough to be in the asymptotic range.  The
         expected rate is 4, the order of the
         :class:`~psdns.integrators.RungeKutta` integrator.  Since the
         source term is time-dependent, this also tests the times at
@@ -532,16 +540,20 @@ class TestMMSNavierStokes(TestConvergence):
 
             Time step convergence for the manufactured solution
         """
+        if backend.PRECISION == "double":
+            scale, dts = 1, [0.1, 0.05, 0.025, 0.0125]
+        else:
+            scale, dts = 3, [1/10, 1/14, 1/20, 1/28, 1/40]
         self.temporal_convergence_test(
             equations=self.equations(
                 Re=50,
                 a=(3.0, 3.25, 3.5),
                 b=(3.1, 3.3, 3.6),
-                omega=(4.0, 5.2, 6.8),
-                omega_p=4.4,
+                omega=(4.0*scale, 5.2*scale, 6.8*scale),
+                omega_p=4.4*scale,
                 ),
             grid=SpectralGrid(sdims=29, pdims=45),
-            dts=[0.1, 0.05, 0.025, 0.0125],
+            dts=dts,
             tfinal=1.0,
             rate=4,
             )
@@ -554,10 +566,11 @@ class TestMMSNavierStokes(TestConvergence):
         constant, since the pressure is returned with zero mean).
         Compute the pressure for the manufactured velocity at
         :math:`t = 0.4` on grids with :math:`N = 9, 13, \ldots, 33`
-        modes.  The rate must be within 5% of
-        :math:`\ln r`.  The two coarsest grids are not yet in the
-        asymptotic range, and are omitted from the fit.  Typical
-        results are shown in :numref:`fig-mms-pressure`.
+        modes (:math:`N \le 25` in single precision, since the error
+        on finer grids reaches round-off).  The rate must be within 5%
+        of :math:`\ln r`.  The two coarsest grids are not yet in the
+        asymptotic range, and are omitted from the fit.  Typical results
+        are shown in :numref:`fig-mms-pressure`.
 
         .. _fig-mms-pressure:
 
@@ -567,8 +580,10 @@ class TestMMSNavierStokes(TestConvergence):
             solution
         """
         equations = self.equations(Re=20)
+        nmax = {'double': 33, 'single': 25}[backend.PRECISION]
         grids = [
-            SpectralGrid(sdims=n, pdims=3*(n+1)//2) for n in range(9, 34, 4)
+            SpectralGrid(sdims=n, pdims=3*(n+1)//2)
+            for n in range(9, nmax+1, 4)
             ]
         t = 0.4
         errs = []
