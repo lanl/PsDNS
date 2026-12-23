@@ -590,20 +590,30 @@ class TestMMSNavierStokes(TestConvergence):
         :class:`~psdns.integrators.RungeKutta` for this case
         (:math:`\nu k_{max}^2 \Delta t` is between 3.7 and 29), which
         diverges for all of them.  The linear operator is the viscous
-        term, :math:`-\nu k^2`.
+        term, :math:`-\nu k^2`.  In single precision, the errors for
+        these time steps are close to round-off, so, as for
+        :meth:`test_temporal_convergence`, the frequencies of the
+        solution are increased, by a factor of 2, and the time steps
+        are :math:`\Delta t = 1/8, 1/10, 1/14, 1/20, 1/28`, which are
+        still beyond the stability limit of
+        :class:`~psdns.integrators.RungeKutta`.
         """
+        if backend.PRECISION == "double":
+            scale, dts = 1, [0.05, 0.025, 0.0125, 0.00625]
+        else:
+            scale, dts = 2, [1/8, 1/10, 1/14, 1/20, 1/28]
         equations = self.equations(
             Re=1,
             a=(3.0, 3.25, 3.5),
             b=(3.1, 3.3, 3.6),
-            omega=(4.0, 5.2, 6.8),
-            omega_p=4.4,
+            omega=(4.0*scale, 5.2*scale, 6.8*scale),
+            omega_p=4.4*scale,
             )
         grid = SpectralGrid(sdims=29, pdims=45)
         self.temporal_convergence_test(
             equations=equations,
             grid=grid,
-            dts=[0.05, 0.025, 0.0125, 0.00625],
+            dts=dts,
             tfinal=1.0,
             rate=4,
             integrator=functools.partial(

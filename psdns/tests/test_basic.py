@@ -201,6 +201,8 @@ class TestWave(TestConvergence):
         solution beyond the grid alias differently after a translation,
         so the physical grid is made fine enough (:math:`r^{M-K}
         \approx 10^{-16}`) that this does not affect the comparison.
+        The root-mean-square error must be within round-off of the
+        root-mean-square of the solution.
         """
         equations = ExactWave(c=[1, 1, 1])
         grid = SpectralGrid(sdims=21, pdims=48)
@@ -213,9 +215,10 @@ class TestWave(TestConvergence):
             )
         solver.run()
         err = (solver.uhat - equations.exact(grid, 1.0).to_spectral()).norm()
+        scale = equations.exact(grid, 1.0).norm()
         if MPI.COMM_WORLD.rank != 0:
             return
-        self.assertLess(numpy.sqrt(err), 1e-13)
+        self.assertLess(numpy.sqrt(err), 100*self.eps*numpy.sqrt(scale))
 
 
 class TestBurgers(TestConvergence):
