@@ -184,6 +184,20 @@ baseline = dict(
     )
 
 
+def linear_args(integrator, equations, grid):
+    """Return the linear operator argument for an integrator
+
+    Return a dictionary of the additional arguments needed by the
+    *integrator* class for the *equations* object on *grid*: the
+    viscous operator for
+    :class:`~psdns.integrators.IntegratingFactorRungeKutta`, and none
+    for other integrators.
+    """
+    if issubclass(integrator, IntegratingFactorRungeKutta):
+        return {'linear': -equations.nu*grid.k2}
+    return {}
+
+
 def run_tgv(
         N, M=None, dt=0.01, integrator=RungeKutta, equations=NavierStokes,
         Re=400, tfinal=10.0, tdump=0.5):
@@ -208,6 +222,7 @@ def run_tgv(
         tfinal=tfinal,
         equations=eq,
         ic=eq.taylor_green_vortex(grid),
+        **linear_args(integrator, eq, grid),
         )
     diagnostics = StandardDiagnostics(
         tdump=tdump, grid=grid, fields=fields, outfile=io.StringIO()
@@ -398,6 +413,7 @@ class TestCost(tests.TestCase):
                 tfinal=1.0,
                 equations=eq,
                 ic=eq.taylor_green_vortex(grid),
+                **linear_args(c['integrator'], eq, grid),
                 )
             # Warm up (for example, plan caching and device startup).
             solver.step()

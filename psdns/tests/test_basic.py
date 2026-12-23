@@ -189,8 +189,9 @@ class TestWave(TestConvergence):
     def test_integrating_factor(self):
         r"""The integrating factor integrates the wave equation exactly
 
-        The wave equation is linear, and its whole right-hand side is
-        returned by :meth:`~psdns.equations.basic.Wave.linear`, so
+        The wave equation is linear, so with its whole right-hand side,
+        :math:`-i \boldsymbol{c} \cdot \boldsymbol{k}`, as the linear
+        operator,
         :class:`~psdns.integrators.IntegratingFactorRungeKutta`
         integrates it exactly, for any time step.  Advance the solution
         of :class:`ExactWave` to :math:`t = 1` in a single step, far
@@ -208,6 +209,7 @@ class TestWave(TestConvergence):
             ic=equations.exact(grid, 0).to_spectral(),
             dt=1.0,
             tfinal=1.0,
+            linear=-1j*numpy.tensordot(equations.c, grid.k, 1),
             )
         solver.run()
         err = (solver.uhat - equations.exact(grid, 1.0).to_spectral()).norm()

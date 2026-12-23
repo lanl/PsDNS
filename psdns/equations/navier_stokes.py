@@ -112,19 +112,6 @@ class NavierStokes(Equation):
         
         return numpy.concatenate((du, dc))
 
-    def linear(self, uhat):
-        r"""Return the viscous operator
-
-        Return the diagonal coefficients of the viscous and diffusive
-        terms, :math:`- \nu k^2` for the velocity and :math:`- D k^2`
-        for the scalars, for use by integrating-factor integrators (see
-        :mod:`~psdns.equations`).
-        """
-        k2 = uhat.grid.k2[numpy.newaxis]
-        return numpy.concatenate(
-            [-self.nu*k2]*3 + [-self.D*k2]*(uhat.shape[0]-3)
-            )
-
     def nonlinear(self, time, uhat, u):
         r"""Compute the non-linear term for the Navier-Stokes operator
 

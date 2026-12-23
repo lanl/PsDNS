@@ -370,19 +370,33 @@ class IntegratingFactorRungeKutta(RungeKutta):
     coefficients, this is the fourth-order integrating-factor
     Runge-Kutta method (IFRK4).
 
-    The equations must implement a :meth:`linear` method returning the
-    coefficients of :math:`L` (see :mod:`~psdns.equations`).  The term
+    The coefficients of :math:`L` are passed to the integrator, so the
+    equations need no changes to be used with it.  The term
     :math:`\boldsymbol{N}` is computed as the difference between the
-    value returned by :meth:`rhs` and :math:`L \boldsymbol{U}`, so the
-    equations do not need to be split explicitly, and any diagonal
-    :math:`L` gives a consistent method.
+    value returned by the :meth:`rhs` method of the equations and
+    :math:`L \boldsymbol{U}`, so the equations do not need to be split,
+    and any diagonal :math:`L` gives a consistent method.  For example,
+    for the :class:`~psdns.equations.navier_stokes.NavierStokes`
+    equations without scalars, the viscous operator is::
+
+        solver = IntegratingFactorRungeKutta(
+            equations=equations,
+            linear=-equations.nu*grid.k2,
+            ...
+            )
+
+    :math:`L` should contain the stiff terms, typically the viscous
+    terms, and must not depend on time.
     """
-    def __init__(self, **kwargs):
+    def __init__(self, linear, **kwargs):
         """Return an integrating-factor Runge-Kutta integrator.
 
-        The arguments are the same as for :class:`RungeKutta`.  The
-        stage times *c* must satisfy ``c[i+1] == b[i]``, which is the
-        case for the default coefficients.
+        *linear* is an array of the diagonal coefficients of the linear
+        operator, :math:`L`, which must broadcast to the shape of the
+        solution.  The other arguments are the same as for
+        :class:`RungeKutta`.  The stage times *c* must satisfy
+        ``c[i+1] == b[i]``, which is the case for the default
+        coefficients.
         """
         super().__init__(**kwargs)
         if any(c != b for c, b in zip(self.c[1:], self.b)):
@@ -390,7 +404,7 @@ class IntegratingFactorRungeKutta(RungeKutta):
                 "IntegratingFactorRungeKutta requires c[i+1] == b[i]"
                 )
         #: The coefficients of the linear operator
-        self.L = self.equations.linear(self.uhat)
+        self.L = linear
         self._factors = {}
 
     def factor(self, tau):
