@@ -387,6 +387,17 @@ class IntegratingFactorRungeKutta(RungeKutta):
 
     :math:`L` should contain the stiff terms, typically the viscous
     terms, and must not depend on time.
+
+    .. warning::
+
+        This integrator is mainly for testing purposes.  Since the
+        linear term is added to and subtracted from the right-hand
+        side, the implementation performs unnecessary additional
+        operations.  For performance, a proper implementation would
+        use a modified version of the equation class that does not
+        include the linear term in the
+        :meth:`~psdns.equations.Equation.rhs` routine, and a
+        correspondingly modified integrator.
     """
     def __init__(self, linear, **kwargs):
         """Return an integrating-factor Runge-Kutta integrator.
