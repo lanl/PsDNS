@@ -140,13 +140,10 @@ class NavierStokes(Equation):
         in, :eq:`poisson`.
         """
         u = uhat[:3].to_physical()
-        # Use the non-linear term of the class, so that any terms a
-        # subclass adds to it (such as a forcing) are included.  For
-        # the RotationalNavierStokes class this gives the dynamic
-        # pressure, which that class corrects.
-        p = self.nonlinear(time, uhat, u).div() \
+        # For RotationalNavierStokes this gives the dynamic pressure,
+        # which that class corrects.
+        return self.nonlinear(time, uhat, u).div() \
           / numpy.where(uhat.grid.k2 == 0, 1, uhat.grid.k2)
-        return SpectralArray(uhat.grid, p)
     
     def press_rapid(self, time, uhat):
         r"""Compute the rapid pressure
@@ -498,12 +495,9 @@ class RotationalNavierStokes(NavierStokes):
         zero mean.
         """
         u = uhat[:3].to_physical()
-        p = NavierStokes.pressure(self, time, uhat) \
-          - PhysicalArray(uhat.grid, numpy.sum(u*u, axis=0)/2).to_spectral()
-        return SpectralArray(
-            uhat.grid,
-            numpy.where(uhat.grid.k2 == 0, 0, p)
-            )
+        p = super().pressure(time, uhat) \
+          - (numpy.sum(u*u, axis=0)/2).to_spectral()
+        return numpy.where(uhat.grid.k2 == 0, 0, p)
     
 
 class Boussinesq(RotationalNavierStokes):
@@ -569,11 +563,12 @@ class Boussinesq(RotationalNavierStokes):
 
     def pressure(self, time, uhat):
         u = uhat[:3].to_physical()
+        # Use the convective form of the non-linear term, which gives
+        # the static pressure directly, and add the buoyancy here.
         nl = NavierStokes.nonlinear(self, time, uhat, u)
         nl[2] -= self.g*uhat[3]
-        p = nl.div() \
+        return nl.div() \
           / numpy.where(uhat.grid.k2 == 0, 1, uhat.grid.k2)
-        return SpectralArray(uhat.grid, p)
 
     def press_buoyant(self, time, uhat):
         p = - 1j * uhat.grid.k[2] * uhat[3].disturbance() * self.g \
