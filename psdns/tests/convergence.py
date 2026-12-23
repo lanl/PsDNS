@@ -1,4 +1,4 @@
-"""Code verification by convergence tests
+r"""Code verification by convergence tests
 
 Code verification is the process of showing the correctness of a
 solver by demonstrating that it converges to the exact analytic
@@ -11,6 +11,19 @@ psuedo-spectral implementation in the context of a full solver.  It
 also can be used as a template from which users can build tests for
 other solvers.
 
+The expected rates differ for the two kinds of refinement.  Time
+integration schemes converge algebraically, with the error
+proportional to :math:`\Delta t^p`, so the rate, the slope of
+:math:`\ln e` as a function of :math:`\ln \Delta t`, is the order of
+accuracy, :math:`p`, an integer property of the scheme.  Spectral
+methods converge exponentially for smooth solutions.  If the Fourier
+coefficients of the solution decay as :math:`r^{|k|}`, the error
+decreases as :math:`r^K`, where :math:`K` is the highest retained
+wavenumber, so the rate, the slope of :math:`\ln e` as a function of
+:math:`K`, is :math:`\ln r`.  This is a property of the solution, not
+of the method, and is not, in general, an integer.  The expected rate
+for each exact solution is derived in its documentation.
+
 This module provides the generic :class:`TestConvergence` base class.
 The convergence tests for specific equations are with the other tests
 of those equations, for example in :mod:`~psdns.tests.test_basic` and
@@ -22,6 +35,7 @@ beyond the scope of this documentations.  For a good discussion, see
 """
 from mpi4py import MPI
 
+import matplotlib.ticker
 import numpy
 import scipy.optimize
 
@@ -201,4 +215,7 @@ class TestConvergence(tests.TestCase):
             self.rate_test(
                 ax, dts, errs, rate, skip=skip, tolerance=tolerance
                 )
+            # Label the time steps themselves, rather than powers of ten.
+            ax.set_xticks(dts, [f"{dt:.3g}" for dt in dts])
+            ax.xaxis.set_minor_locator(matplotlib.ticker.NullLocator())
             ax.set_xlabel("Time step")

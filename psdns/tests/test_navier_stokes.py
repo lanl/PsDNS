@@ -478,9 +478,10 @@ class TestMMSNavierStokes(TestConvergence):
         modes (:math:`N \le 21` in single precision, since the error
         on finer grids reaches round-off), with a time step small
         enough that the time discretization error is negligible.  The
-        expected convergence rate is :math:`\ln r` (see
-        :meth:`~psdns.tests.convergence.TestConvergence.spatial_convergence_test`).
-        Typical results are shown in :numref:`fig-mms-spatial`.
+        expected convergence rate is :math:`\ln r`, where :math:`r` is
+        the decay ratio of the Fourier coefficients of the manufactured
+        solution (see :class:`ManufacturedNavierStokes`).  Typical
+        results are shown in :numref:`fig-mms-spatial`.
 
         .. note::
 
@@ -495,13 +496,22 @@ class TestMMSNavierStokes(TestConvergence):
             error approaches the time discretization error, and within
             2% would require :math:`N \approx 101`, where the error is
             below round-off.  So the rate is tested with the looser
-            tolerance :attr:`velocity_tolerance`.
+            tolerance :attr:`velocity_tolerance`.  In
+            :numref:`fig-mms-spatial`, the line with the expected rate
+            is drawn through the finest point, so the extra factor of
+            :math:`K` appears as the error falling increasingly below
+            that line on coarser grids.
 
         .. _fig-mms-spatial:
 
         .. figure:: fig/test_navier_stokes.TestMMSNavierStokes.test_spatial_convergence.*
 
-            Grid convergence for the manufactured solution
+            Grid convergence for the manufactured solution.  The
+            expected rate is :math:`\ln r` (see
+            :class:`ManufacturedNavierStokes`).  The error decreases as
+            :math:`K r^K`, so it falls below the line with the expected
+            rate, drawn through the finest point, on coarser grids (see
+            the note above).
         """
         equations = self.equations(Re=20)
         nmax = {'double': 33, 'single': 21}[backend.PRECISION]
@@ -538,7 +548,9 @@ class TestMMSNavierStokes(TestConvergence):
 
         .. figure:: fig/test_navier_stokes.TestMMSNavierStokes.test_temporal_convergence.*
 
-            Time step convergence for the manufactured solution
+            Time step convergence for the manufactured solution.  The
+            expected rate is 4, the order of the
+            :class:`~psdns.integrators.RungeKutta` integrator.
         """
         if backend.PRECISION == "double":
             scale, dts = 1, [0.1, 0.05, 0.025, 0.0125]
@@ -577,7 +589,9 @@ class TestMMSNavierStokes(TestConvergence):
         .. figure:: fig/test_navier_stokes.TestMMSNavierStokes.test_pressure.*
 
             Grid convergence of the pressure for the manufactured
-            solution
+            solution.  The expected rate is :math:`\ln r` (see
+            :class:`ManufacturedNavierStokes`).  The open circles are
+            omitted from the fit.
         """
         equations = self.equations(Re=20)
         nmax = {'double': 33, 'single': 25}[backend.PRECISION]

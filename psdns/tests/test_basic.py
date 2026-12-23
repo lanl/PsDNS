@@ -169,7 +169,10 @@ class TestWave(TestConvergence):
 
         .. figure:: fig/test_basic.TestWave.test_spatial_convergence.*
 
-            Grid convergence of the wave equation
+            Grid convergence of the wave equation.  The expected rate
+            is :math:`\ln r`, where the Fourier coefficients of the
+            exact solution decay as :math:`r^{|k|}` (see
+            :meth:`ExactWave.rate`).
         """
         equations = ExactWave(c=[1, 1, 1])
         nmax = {'double': 33, 'single': 21}[backend.PRECISION]
@@ -202,7 +205,10 @@ class TestBurgers(TestConvergence):
 
         .. figure:: fig/test_basic.TestBurgers.test_spatial_convergence.*
 
-           Grid convergence for Burgers equation
+           Grid convergence for Burgers equation.  The expected rate
+           is :math:`\ln r(t)` at the final time, where the Fourier
+           coefficients of the exact solution decay as :math:`r(t)^k`
+           (see :meth:`ExactBurgers.rate`).
         """
         equations = ExactBurgers()
         n = MPI.COMM_WORLD.size | 1
