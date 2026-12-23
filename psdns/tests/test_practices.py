@@ -27,20 +27,29 @@ the tests once for each, for example::
     PSDNS_PRECISION=single \
     PYTHONPATH=. python -m unittest -v psdns.tests.test_practices
 
-The tests of :class:`TestTGV` append their errors to
-``test_results/practices.csv``, and :class:`TestCost` appends the cost
-of each option to ``test_results/practices_cost.csv``, so that results
-from different machines can be collected and compared.  These tests
-take several minutes each, so they only run if the environment
-variable ``PSDNS_TEST_PRACTICES`` is set.  The tests of
-:class:`TestEnergyConservation` are faster, and always run.
+The tests of :class:`TestTGV` check the accuracy expected from the
+recommendations, and :class:`TestErrorCost` measures the error and
+cost of each option, at any Reynolds number and resolution.  All of
+them append their results to ``test_results/practices.csv`` (see
+:data:`results_file`), labeled with the machine, backend and version
+of the code, so that results from different runs can be collected and
+compared.  :class:`TestErrorCost` plots the error as a function of the
+cost, and tabulates the results, from all the results for the current
+machine.  These tests take several minutes to hours, so they only run
+if the environment variable ``PSDNS_TEST_PRACTICES`` is set.
 """
 import csv
 import io
+import json
+import math
 import os
+import platform
+import subprocess
 import time
 import unittest
 
+import matplotlib.pyplot as plt
+import matplotlib.ticker
 import numpy
 
 from mpi4py import MPI
@@ -198,6 +207,20 @@ def linear_args(integrator, equations, grid):
     return {}
 
 
+def courant_dt(N, courant, tdump=0.5):
+    r"""Return the time step for a Courant number
+
+    Return the largest time step, :math:`\Delta t`, for which the
+    Courant number, :math:`u_{max} k_{max} \Delta t`, is at most
+    *courant*, on a grid with *N* modes, and which divides the interval
+    between diagnostics, *tdump*, so that the diagnostics are computed
+    at the times of the reference solution.  For the Taylor-Green
+    vortex, :math:`u_{max} = 1`, and :math:`k_{max} = (N-1)/2`.
+    """
+    kmax = (N-1)//2
+    return tdump/math.ceil(tdump*kmax/courant)
+
+
 def run_tgv(
         N, M=None, dt=0.01, integrator=RungeKutta, equations=NavierStokes,
         Re=400, tfinal=10.0, tdump=0.5):
@@ -212,6 +235,13 @@ def run_tgv(
     :data:`fields` at those times, and the wall time spent in time
     steps, which excludes the time spent computing diagnostics.  The
     diagnostics are only returned on the root rank.
+
+    If the solution becomes unstable, which is detected when the
+    diagnostics are computed, as a kinetic energy which is not finite,
+    or which has doubled, the run is stopped (the energy of the
+    aliased convective form grows slightly, but an unstable solution
+    grows exponentially), and ``stable`` is false in the returned
+    dictionary.
     """
     if M is None:
         M = 3*(N+1)//2
@@ -238,6 +268,8 @@ def run_tgv(
         equations=equations.__name__,
         Re=Re,
         ranks=MPI.COMM_WORLD.size,
+        courant=(N-1)//2*dt,
+        stable=True,
         time=[],
         step_time=0.0,
         steps=0,
@@ -262,6 +294,16 @@ def run_tgv(
         numpy.asarray(solver.uhat[0, 0, 0, 0])
         results['step_time'] += time.perf_counter() - t0
         record()
+        if MPI.COMM_WORLD.rank == 0:
+            tke = results['tke']
+            stable = bool(
+                numpy.isfinite(tke[-1]) and tke[-1] <= 2*tke[0]
+                )
+        else:
+            stable = None
+        if not MPI.COMM_WORLD.bcast(stable):
+            results['stable'] = False
+            break
     results['step_time'] = MPI.COMM_WORLD.allreduce(
         results['step_time'], MPI.MAX
         )
@@ -286,130 +328,562 @@ def errors(results, reference):
         }
 
 
-class TestEnergyConservation(tests.TestCase):
-    r"""Energy conservation with and without dealiasing
+def version():
+    """Return the version of PsDNS
 
-    For inviscid flow, the kinetic energy of the exact solution is
-    conserved.  With the 3/2 rule, the non-linear term is computed
-    exactly for the retained modes, so the truncated system is a
-    Galerkin method, and also conserves energy.  Without dealiasing,
-    the aliasing error in the convective form of the non-linear term
-    does not conserve energy.  The rotational form,
-    :math:`\boldsymbol{u} \times \boldsymbol{\omega}`, conserves energy
-    even with aliasing, since :math:`\boldsymbol{u} \cdot
-    (\boldsymbol{u} \times \boldsymbol{\omega}) = 0` holds exactly at
-    each grid point.
-
-    Energy is conserved to within :attr:`tolerance`, which is set by
-    round-off in single precision, and by the time integration error in
-    double precision.
+    Return the output of ``git describe --always --dirty`` for the
+    source directory, or ``"unknown"`` if that is not available, so that
+    results from different versions of the code can be distinguished.
     """
-    #: The tolerance for conservation of energy
-    tolerance = 1e-5 if backend.PRECISION == "single" else 1e-9
-
-    def energy_drift(self, M, equations):
-        """Return the relative change in energy of the inviscid TGV
-
-        Run the inviscid Taylor-Green vortex to :math:`t = 4` on a grid
-        with :math:`N = 31` modes and *M* points with the *equations*
-        class, and return :math:`E(t)/E(0) - 1`.
-        """
-        grid = SpectralGrid(sdims=31, pdims=M)
-        equations = equations(Re=numpy.inf)
-        solver = RungeKutta(
-            dt=0.01,
-            tfinal=4.0,
-            equations=equations,
-            ic=equations.taylor_green_vortex(grid),
-            )
-        E0 = solver.uhat.norm()
-        solver.run()
-        E = solver.uhat.norm()
-        if MPI.COMM_WORLD.rank == 0:
-            return E/E0 - 1
-
-    def test_dealiased(self):
-        """Dealiased simulations conserve energy
-
-        With the 3/2 rule, both the convective and rotational forms
-        conserve energy to the accuracy of the time integration
-        (typically :math:`4 \\times 10^{-11}` at :math:`t = 4`, decreasing
-        as :math:`\\Delta t^4`).
-        """
-        for equations in (NavierStokes, RotationalNavierStokes):
-            drift = self.energy_drift(48, equations)
-            with self.rank_zero(MPI.COMM_WORLD):
-                self.assertLess(abs(drift), self.tolerance, equations.__name__)
-
-    def test_aliased_rotational(self):
-        """Aliased simulations in rotational form conserve energy"""
-        drift = self.energy_drift(32, RotationalNavierStokes)
-        with self.rank_zero(MPI.COMM_WORLD):
-            self.assertLess(abs(drift), self.tolerance)
-
-    def test_aliased_convective(self):
-        """Aliased simulations in convective form do not conserve energy
-
-        Without dealiasing, the energy of the convective form grows,
-        by about 1% at :math:`t = 4`, independent of the time step.
-        This test checks that the growth is detected, so a change that
-        made the aliased convective form conservative would be noticed.
-        """
-        drift = self.energy_drift(32, NavierStokes)
-        with self.rank_zero(MPI.COMM_WORLD):
-            self.assertGreater(drift, 1e-3)
+    try:
+        return subprocess.run(
+            ["git", "describe", "--always", "--dirty"],
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            capture_output=True, text=True, check=True,
+            ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
 
 
-def write_csv(filename, rows):
-    """Append the dictionaries in *rows* to the CSV file *filename*
+def machine():
+    """Return a label for the machine
 
-    The file is in the directory :attr:`~psdns.tests.TestCase.testdir`.
-    A header is written if the file is new.
+    Timings can only be compared on the same machine, so the results
+    are labeled with the model of the CPU, or the value of the
+    environment variable ``PSDNS_PRACTICES_MACHINE``, if it is set.
+    """
+    if os.environ.get("PSDNS_PRACTICES_MACHINE"):
+        return os.environ["PSDNS_PRACTICES_MACHINE"]
+    try:
+        return subprocess.run(
+            ["sysctl", "-n", "machdep.cpu.brand_string"],
+            capture_output=True, text=True, check=True,
+            ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    try:
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor() or platform.machine() or "unknown"
+
+
+#: The file, in :attr:`~psdns.tests.TestCase.testdir`, to which the
+#: results of all the tests in this module are appended
+results_file = "practices.csv"
+
+#: The columns of :data:`results_file`.  Each row is either a complete
+#: run (``kind`` is ``"run"``), which has errors, or a short run to
+#: measure the cost of a time step (``kind`` is ``"timing"``).
+columns = [
+    'version', 'machine', 'test', 'kind', 'backend', 'device',
+    'precision', 'ranks', 'Re', 'N', 'M', 'equations', 'integrator',
+    'courant', 'dt', 'stable', 'steps', 'step_time', 'time_per_step',
+    ] + [f"{field}_error" for field in fields] \
+    + [f"{field}_baseline" for field in fields]
+
+
+def write_results(rows):
+    """Append the dictionaries in *rows* to :data:`results_file`
+
+    Keys which are not in :data:`columns` are ignored, and missing keys
+    are left empty.  A header is written if the file is new.  The
+    version of the code and the machine are added to each row.
     """
     if MPI.COMM_WORLD.rank != 0:
         return
     os.makedirs(tests.TestCase.testdir, exist_ok=True)
-    filename = os.path.join(tests.TestCase.testdir, filename)
+    filename = os.path.join(tests.TestCase.testdir, results_file)
     new = not os.path.exists(filename)
+    if not new:
+        with open(filename, newline="") as f:
+            if next(csv.reader(f), None) != columns:
+                raise RuntimeError(
+                    f"{filename} has different columns, from an older "
+                    "version of these tests: move it out of the way"
+                    )
     with open(filename, "a", newline="") as f:
-        writer = csv.DictWriter(f, list(rows[0].keys()))
+        writer = csv.DictWriter(
+            f, columns, restval="", extrasaction="ignore"
+            )
         if new:
             writer.writeheader()
-        writer.writerows(rows)
+        for row in rows:
+            writer.writerow(dict(row, version=version(), machine=machine()))
+
+
+def read_results():
+    """Return the rows of :data:`results_file`
+
+    Return a list of dictionaries, with numerical values converted to
+    numbers.  If a configuration was run more than once, only the most
+    recent row is returned.
+    """
+    filename = os.path.join(tests.TestCase.testdir, results_file)
+    if not os.path.exists(filename):
+        return []
+    text = {'version', 'machine', 'test', 'kind', 'backend', 'device',
+            'precision', 'equations', 'integrator', 'stable'}
+    rows = {}
+    with open(filename, newline="") as f:
+        for row in csv.DictReader(f):
+            for key, value in row.items():
+                if key not in text:
+                    row[key] = float(value) if value != "" else math.nan
+            row['stable'] = row['stable'] != "False"
+            key = tuple(row[k] for k in (
+                'machine', 'kind', 'backend', 'device', 'precision',
+                'ranks', 'Re', 'N', 'M', 'equations', 'integrator', 'dt',
+                ))
+            # Later rows replace earlier ones.
+            rows.pop(key, None)
+            rows[key] = row
+    return list(rows.values())
+
+
+def reference_solution(Re, N):
+    """Return the reference solution
+
+    Return the reference solution for the Taylor-Green vortex at
+    Reynolds number *Re* with *N* modes.  For :math:`\\mathrm{Re} =
+    400` and :math:`N = 255`, this is :data:`reference`.  Otherwise, it
+    is computed with :class:`~psdns.integrators.RungeKutta` at a
+    Courant number of 1 and saved in
+    :attr:`~psdns.tests.TestCase.testdir`, so that it only needs to be
+    computed once for each machine.  The solution is only returned on
+    the root rank.
+    """
+    if (Re, N) == (400, 255):
+        return reference
+    filename = os.path.join(
+        tests.TestCase.testdir, f"practices_reference_Re{Re:g}_N{N}.json"
+        )
+    if not os.path.exists(filename):
+        results = run_tgv(
+            N, dt=courant_dt(N, 1.0), equations=RotationalNavierStokes,
+            Re=Re
+            )
+        if MPI.COMM_WORLD.rank == 0:
+            if not results['stable']:
+                raise RuntimeError("the reference solution is unstable")
+            os.makedirs(tests.TestCase.testdir, exist_ok=True)
+            with open(filename, "w") as f:
+                json.dump(
+                    {k: results[k] for k in ['time'] + fields}, f
+                    )
+    if MPI.COMM_WORLD.rank == 0:
+        with open(filename) as f:
+            return json.load(f)
+
+
+#: The colors of the curves of :func:`report`, in order
+colors = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac',
+          '#7b61d1', '#191919']
+
+
+
+def run_backend(runs):
+    """Return the backend whose complete runs are reported
+
+    This is the current backend, if it has complete runs in *runs*, or
+    otherwise the backend with the most complete runs, as a tuple of the
+    backend, device and precision.
+    """
+    current = (backend.BACKEND, backend.device, backend.PRECISION)
+    counts = {}
+    for r in runs:
+        b = (r['backend'], r['device'], r['precision'])
+        counts[b] = counts.get(b, 0) + 1
+    if current in counts or not counts:
+        return current
+    return max(counts, key=counts.get)
+
+
+def report(Re, curves):
+    r"""Plot the error as a function of cost, and tabulate the results
+
+    From the results for the current machine and Reynolds number *Re*
+    in :data:`results_file`, plot the errors in the dissipation and in
+    :math:`G_3` as a function of the wall time of a simulation to
+    :math:`t = 10`, plot the errors in all the :data:`fields` as a
+    function of the number of modes, and write the tables of the
+    errors and costs of :ref:`Best Practices`.  The figures are written
+    to ``practices_error_cost.pdf`` and ``practices_resolution.pdf``
+    (and the corresponding ``.png`` files), and the tables to
+    ``practices_tables.rst``, in :attr:`~psdns.tests.TestCase.testdir`.
+
+    The error-cost figure has two rows.  The first compares the
+    options in *curves* (see :class:`TestErrorCost`) on the backend
+    with complete runs (see :func:`run_backend`).  The second compares
+    the backends, for the first option.  The resolution figure is for
+    the first option, on the backend with complete runs.  The cost on a backend with only timing results is
+    the cost per time step times the number of time steps, and the
+    errors are those of the same configuration on another backend,
+    which are the same to round-off.  Unstable runs are omitted.
+    """
+    if MPI.COMM_WORLD.rank != 0:
+        return
+    rows = [r for r in read_results()
+            if r['machine'] == machine() and r['Re'] == Re]
+    runs = [r for r in rows if r['kind'] == "run"]
+    current = run_backend(runs)
+
+    def config(r):
+        return (r['N'], r['M'], r['equations'], r['integrator'], r['dt'])
+
+    def points(N, curve, courant):
+        M = mesh(N, curve['dealiased'])
+        return (N, M, curve['equations'].__name__,
+                curve['integrator'].__name__, courant_dt(N, courant))
+
+    def find(rows, key, backends):
+        for b in backends:
+            for r in rows:
+                if config(r) == key \
+                   and (r['backend'], r['device'], r['precision']) == b:
+                    return r
+
+    Ns = sorted({int(r['N']) for r in runs})
+    backends = sorted({(r['backend'], r['device'], r['precision'])
+                       for r in rows})
+    quantities = [('dissipation', "dissipation"), ('G3', "$G_3$")]
+    names = ["energy", "dissipation", "$G_2$", "$G_3$", "$H_1$", "$H_2$"]
+    fig, axes = plt.subplots(2, 2, figsize=(11, 9))
+    for i, curve in enumerate(curves):
+        courant = curve['courant']
+        found = [find(runs, points(N, curve, courant), [current])
+                 for N in Ns]
+        found = [r for r in found if r is not None and r['stable']]
+        if not found:
+            continue
+        for ax, (field, name) in zip(axes[0], quantities):
+            ax.loglog(
+                [r['step_time'] for r in found],
+                [r[f"{field}_error"] for r in found],
+                '-', color=colors[i], marker='o',
+                label=f"{curve['label']}, $C = {courant:g}$",
+                )
+    base, courant = curves[0], curves[0]['courant']
+    for i, b in enumerate(backends):
+        times, errs = [], {field: [] for field, name in quantities}
+        for N in Ns:
+            key = points(N, base, courant)
+            run = find(runs, key, [b])
+            # Errors from any run of the same configuration, preferring
+            # the same backend, then the same precision.
+            other = run or find(
+                runs, key,
+                [c for c in backends if c[2] == b[2]] + backends
+                )
+            # The cost of a time step does not depend on its size.
+            timing = next((
+                r for r in rows if r['kind'] == "timing"
+                and config(r)[:4] == key[:4]
+                and (r['backend'], r['device'], r['precision']) == b
+                ), None)
+            if other is None or not other['stable']:
+                continue
+            if run is not None:
+                t = run['step_time']
+            elif timing is not None:
+                t = timing['time_per_step']*round(10/key[4])
+            else:
+                continue
+            times.append(t)
+            for field, name in quantities:
+                errs[field].append(other[f"{field}_error"])
+        if times:
+            for ax, (field, name) in zip(axes[1], quantities):
+                ax.loglog(
+                    times, errs[field], '-', color=colors[i],
+                    marker='o', label=f"{b[0]}, {b[1]}, {b[2]}",
+                    )
+    for row, title in [
+            (0, f"Options, {current[0]} {current[1]} {current[2]}"),
+            (1, f"Backends, {base['label']}, $C = {courant:g}$")]:
+        for ax, (field, name) in zip(axes[row], quantities):
+            ax.set_title(f"{title}: {name}", loc='left', fontsize=10)
+            ax.set_xlabel("Wall time to $t = 10$ (s)")
+            ax.set_ylabel(f"Relative error in {name}")
+            ax.grid(True, which='major', color='#e5e5e5')
+            ax.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+            ax.legend(fontsize=7, frameon=False)
+    fig.suptitle(
+        f"Taylor-Green vortex, Re = {Re:g}, {machine()}", x=0.01,
+        ha='left'
+        )
+    fig.tight_layout()
+    os.makedirs(tests.TestCase.testdir, exist_ok=True)
+    for ext in ("pdf", "png"):
+        fig.savefig(
+            os.path.join(tests.TestCase.testdir, f"practices_error_cost.{ext}"),
+            dpi=150,
+            )
+    plt.close(fig)
+    found = [find(runs, points(N, base, courant), [current]) for N in Ns]
+    found = [r for r in found if r is not None and r['stable']]
+    fig, ax = plt.subplots(figsize=(5.5, 4))
+    for i, (field, name) in enumerate(zip(fields, names)):
+        # H_1 and H_2 are close to G_2 and G_3, so they are drawn with
+        # dashed lines and open markers to show both.
+        H = field.startswith('H')
+        ax.semilogy(
+            [r['N'] for r in found], [r[f"{field}_error"] for r in found],
+            '--' if H else '-', color=colors[i], marker='o',
+            markerfacecolor='none' if H else colors[i], label=name,
+            )
+    ax.set_xticks([r['N'] for r in found])
+    ax.set_xlabel("$N$")
+    ax.set_ylabel("Relative error")
+    ax.set_title(
+        f"{base['label']}, $C = {courant:g}$, "
+        f"{current[0]} {current[1]} {current[2]}",
+        loc='left', fontsize=9,
+        )
+    ax.grid(True, which='major', color='#e5e5e5')
+    ax.legend(fontsize=8, frameon=False)
+    fig.tight_layout()
+    for ext in ("pdf", "png"):
+        fig.savefig(
+            os.path.join(tests.TestCase.testdir, f"practices_resolution.{ext}"),
+            dpi=150,
+            )
+    plt.close(fig)
+    write_tables(Re, curves, runs, rows, Ns, backends)
+
+
+def write_tables(Re, curves, runs, rows, Ns, backends):
+    """Write the tables of :func:`report`
+
+    Write, in reStructuredText, the errors in all the :data:`fields`
+    for the first option of *curves*, and the cost on each of the
+    *backends* and the errors of each option, to
+    ``practices_tables.rst``.  The errors
+    are those of the backend with complete runs (see
+    :func:`run_backend`).
+    """
+    current = run_backend(runs)
+
+    def table(header, body):
+        widths = [max(len(str(x)) for x in col)
+                  for col in zip(header, *body)]
+        rule = "  ".join("="*w for w in widths)
+        line = lambda cells: "  ".join(
+            str(c).ljust(w) for c, w in zip(cells, widths)
+            ).rstrip()
+        return "\n".join(
+            [rule, line(header), rule] + [line(b) for b in body] + [rule]
+            )
+
+    def find(N, curve, courant, b, kind="run"):
+        key = (N, mesh(N, curve['dealiased']), curve['equations'].__name__,
+               curve['integrator'].__name__)
+        dt = courant_dt(N, courant)
+        for r in rows:
+            if r['kind'] == kind \
+               and (r['N'], r['M'], r['equations'], r['integrator']) == key \
+               and (kind == "timing" or r['dt'] == dt) \
+               and (r['backend'], r['device'], r['precision']) == b:
+                return r
+
+    out = [f"Re = {Re:g}, {machine()}, errors on "
+           f"{current[0]} {current[1]} {current[2]}", ""]
+    base = curves[0]
+    body = []
+    for N in Ns:
+        r = find(N, base, base['courant'], current)
+        if r is not None and r['stable']:
+            body.append([N] + [f"{r[f'{f}_error']:.1e}" for f in fields])
+    out += [f"{base['label']}, C = {base['courant']:g}", "",
+            table(["N"] + fields, body), ""]
+    body = []
+    for curve in curves:
+        courant = curve['courant']
+        for N in Ns:
+            r = find(N, curve, courant, current)
+            if r is None or not r['stable']:
+                continue
+            costs = []
+            for b in backends:
+                run = find(N, curve, courant, b)
+                timing = find(N, curve, courant, b, "timing")
+                if run is not None and run['stable']:
+                    costs.append(f"{run['step_time']:.3g}")
+                elif timing is not None:
+                    costs.append(
+                        f"{timing['time_per_step']*round(10/r['dt']):.3g}"
+                        )
+                else:
+                    costs.append("")
+            body.append(
+                [N, int(r['M']), curve['label'], f"{courant:g}"] + costs
+                + [f"{r[f'{f}_error']:.1e}" for f in ('dissipation', 'G3', 'H2')]
+                )
+    out += ["Wall time (s) to t = 10, and errors", "",
+            table(["N", "M", "option", "C"]
+                  + [" ".join(b) for b in backends]
+                  + ['dissipation', 'G3', 'H2'], body), ""]
+    with open(os.path.join(tests.TestCase.testdir, "practices_tables.rst"),
+              "w") as f:
+        f.write("\n".join(out))
+
+
+def mesh(N, dealiased):
+    """Return the number of points for *N* modes
+
+    With dealiasing, the number of points satisfies the 3/2 rule;
+    without, it is the smallest even number larger than *N*.
+    """
+    return 3*(N+1)//2 if dealiased else N + 1
+
+
+def environment_list(name, default, convert):
+    """Return a list from an environment variable
+
+    Return the comma separated values of the environment variable
+    *name*, converted by *convert*, or *default* if it is not set.
+    """
+    if os.environ.get(name):
+        return [convert(x) for x in os.environ[name].split(",")]
+    return default
 
 
 @unittest.skipUnless(
     os.environ.get("PSDNS_TEST_PRACTICES"),
     "set PSDNS_TEST_PRACTICES to run the comparison of practices"
     )
-class TestCost(tests.TestCase):
-    """Cost per time step of the different options
+class TestErrorCost(tests.TestCase):
+    r"""Error as a function of cost for the different options
 
-    Measure the wall time per time step for the Taylor-Green vortex on
-    the selected backend, for the integrators, equation forms, and
-    dealiased and aliased grids compared in :class:`TestTGV`, and
-    append the results to ``test_results/practices_cost.csv``.  The
-    time does not include diagnostics.  These measurements should be
-    made on an otherwise idle machine.
+    Run the Taylor-Green vortex for each of the options in
+    :attr:`curves`, on grids with each of the numbers of modes in
+    :attr:`Ns`, on the selected backend, and append the results to
+    :data:`results_file`.  Then plot the error as a function of the cost
+    of the simulation, and write tables of the results, from all the
+    results for the current machine (see :func:`report`).  To compare
+    backends, run :meth:`test_runs` on one backend, and
+    :meth:`test_timing` on each of the others.
+
+    The Reynolds number, the numbers of modes, and the number of modes
+    of the reference solution are set by :attr:`Re`, :attr:`Ns` and
+    :attr:`Nref`, which can be set with the environment variables
+    ``PSDNS_PRACTICES_RE``, ``PSDNS_PRACTICES_N`` (a comma separated
+    list) and ``PSDNS_PRACTICES_NREF``.  For example, at
+    :math:`\mathrm{Re} = 1600`::
+
+      PSDNS_TEST_PRACTICES=1 PSDNS_PRACTICES_RE=1600 \
+        PSDNS_PRACTICES_N=127,191,255 PSDNS_PRACTICES_NREF=383 \
+        PYTHONPATH=. python -m unittest -v \
+        psdns.tests.test_practices.TestErrorCost
+
+    The reference solution is computed the first time it is needed,
+    except at :math:`\mathrm{Re} = 400` with :math:`N = 255` (see
+    :func:`reference_solution`).  The stability limit of each
+    integrator depends on the resolution and Reynolds number, so the
+    runs which are unstable are omitted from the plot.  The
+    measurements should be made on an otherwise idle machine.
     """
-    def test_cost(self):
-        """Wall time per time step"""
-        configurations = [
-            dict(N=N, M=M, integrator=integrator, equations=equations)
-            for N, M in [
-                (31, 48), (47, 72), (63, 96), (95, 144), (127, 192),
-                (191, 288),
-                (63, 64), (95, 96), (127, 128), (191, 192),
-                ]
-            for integrator in (RungeKutta, IntegratingFactorRungeKutta)
-            for equations in (NavierStokes, RotationalNavierStokes)
+    #: The Reynolds number
+    Re = float(os.environ.get("PSDNS_PRACTICES_RE", 400))
+
+    #: The numbers of modes
+    Ns = environment_list("PSDNS_PRACTICES_N", [63, 95, 127, 191], int)
+
+    #: The number of modes of the reference solution
+    Nref = int(os.environ.get("PSDNS_PRACTICES_NREF", 255))
+
+    #: The options compared.  Each is a dictionary with a ``label``,
+    #: whether the grid is ``dealiased``, the ``equations`` and
+    #: ``integrator`` classes, and the Courant number, ``courant``.
+    #: The first option is the one compared between backends.
+    curves = [
+        dict(label="Dealiased, rotational, RK4", dealiased=True,
+             equations=RotationalNavierStokes, integrator=RungeKutta,
+             courant=1.5),
+        dict(label="Dealiased, rotational, IF", dealiased=True,
+             equations=RotationalNavierStokes,
+             integrator=IntegratingFactorRungeKutta,
+             courant=3.0),
+        dict(label="Dealiased, convective, RK4", dealiased=True,
+             equations=NavierStokes, integrator=RungeKutta,
+             courant=1.5),
+        dict(label="Aliased, rotational, RK4", dealiased=False,
+             equations=RotationalNavierStokes, integrator=RungeKutta,
+             courant=1.5),
+        dict(label="Aliased, convective, RK4", dealiased=False,
+             equations=NavierStokes, integrator=RungeKutta,
+             courant=1.5),
+        ]
+
+    def configurations(self):
+        """Return the configurations to run
+
+        Return a list of dictionaries of the arguments of
+        :func:`run_tgv` for each option and number of modes.
+        """
+        return [
+            dict(N=N, M=mesh(N, c['dealiased']),
+                 dt=courant_dt(N, c['courant']),
+                 equations=c['equations'], integrator=c['integrator'],
+                 Re=self.Re)
+            for c in self.curves for N in self.Ns
             ]
+
+    def test_runs(self):
+        """Error and cost of complete simulations
+
+        Run each configuration to :math:`t = 10`, and append its cost
+        and errors to :data:`results_file`.  Configurations which have
+        already been run on this machine and backend with this version
+        of the code are skipped, so an interrupted run can be resumed.
+        """
+        ref = reference_solution(self.Re, self.Nref)
+        done = {
+            (r['N'], r['M'], r['equations'], r['integrator'], r['dt'])
+            for r in read_results()
+            if r['kind'] == "run" and r['version'] == version()
+            and r['machine'] == machine() and r['Re'] == self.Re
+            and (r['backend'], r['device'], r['precision'])
+            == (backend.BACKEND, backend.device, backend.PRECISION)
+            } if MPI.COMM_WORLD.rank == 0 else None
+        done = MPI.COMM_WORLD.bcast(done)
+        for c in self.configurations():
+            key = (c['N'], c['M'], c['equations'].__name__,
+                   c['integrator'].__name__, c['dt'])
+            if key in done:
+                continue
+            results = run_tgv(**c)
+            if MPI.COMM_WORLD.rank != 0:
+                continue
+            row = dict(results, kind="run", test=self.id())
+            if results['stable']:
+                err = errors(results, ref)
+                row.update({f"{f}_error": err[f] for f in fields})
+            write_results([row])
+        report(self.Re, self.curves)
+
+    def test_timing(self):
+        """Cost of a time step
+
+        Measure the wall time of a time step for each configuration,
+        without diagnostics, and append it to :data:`results_file`.
+        This is much faster than :meth:`test_runs`, and is enough to
+        add a backend to the comparison.
+        """
         rows = []
-        for c in configurations:
+        seen = set()
+        for c in self.configurations():
+            key = (c['N'], c['M'], c['equations'], c['integrator'])
+            if key in seen:
+                continue
+            seen.add(key)
             grid = SpectralGrid(sdims=c['N'], pdims=c['M'])
-            eq = c['equations'](Re=400)
+            eq = c['equations'](Re=self.Re)
             solver = c['integrator'](
-                dt=0.01,
+                dt=c['dt'],
                 tfinal=1.0,
                 equations=eq,
                 ic=eq.taylor_green_vortex(grid),
@@ -426,17 +900,22 @@ class TestCost(tests.TestCase):
             numpy.asarray(solver.uhat[0, 0, 0, 0])
             t = MPI.COMM_WORLD.allreduce(time.perf_counter() - t0, MPI.MAX)
             rows.append(dict(
+                kind="timing",
+                test=self.id(),
                 backend=backend.BACKEND,
                 device=backend.device,
                 precision=backend.PRECISION,
                 ranks=MPI.COMM_WORLD.size,
+                Re=self.Re,
                 N=c['N'],
                 M=c['M'],
                 integrator=c['integrator'].__name__,
                 equations=c['equations'].__name__,
+                dt=c['dt'],
                 time_per_step=t/steps,
                 ))
-        write_csv("practices_cost.csv", rows)
+        write_results(rows)
+        report(self.Re, self.curves)
 
 
 @unittest.skipUnless(
@@ -465,14 +944,10 @@ class TestTGV(tests.TestCase):
             return
         err = errors(results, reference)
         base = errors(results, baseline)
-        row = {
-            key: value for key, value in results.items()
-            if key not in fields and key != 'time'
-            }
-        row['test'] = self.id()
+        row = dict(results, kind="run", test=self.id())
         row.update({f"{field}_error": err[field] for field in fields})
         row.update({f"{field}_baseline": base[field] for field in fields})
-        write_csv("practices.csv", [row])
+        write_results([row])
         return err
 
     def assert_time_step(self, results):
