@@ -141,7 +141,7 @@ term, :math:`\nu k_{max}^2 \Delta t`, is no longer small: with
 diverges, with a time stepping error 3% of the spatial error.  It is
 essential for low Reynolds number flows, where the viscous term
 limits the time step (see
-:meth:`~psdns.tests.test_mms.TestMMSNavierStokes.test_temporal_convergence_integrating_factor`).
+:meth:`~psdns.tests.test_navier_stokes.TestMMSNavierStokes.test_temporal_convergence_integrating_factor`).
 
 .. _Cost:
 

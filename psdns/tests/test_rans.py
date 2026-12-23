@@ -71,7 +71,7 @@ class TestRANS(tests.TestCase):
         at the boundary of the layer, it may generate high wavenumber
         ringing.
 
-        .. figure:: fig/test_rans.TestRANS.test_shear_layer.png
+        .. figure:: fig/test_rans.TestRANS.test_shear_layer.*
 
             Test results for comparison to an exact solution for a
             finite-thickness shear layer.

@@ -33,6 +33,8 @@ class TestSpectra(tests.TestCase):
             tdump=1, grid=grid, outfile=io.StringIO()
             ).integrate_shell((s*s.conjugate()).real/2, 1.0, grid)
         with self.rank_zero(grid.comm):
-            nptest.assert_allclose(spectrum, 8*numpy.pi*k**3, rtol=1e-12)
+            nptest.assert_allclose(
+                spectrum, 8*numpy.pi*k**3, rtol=100*self.eps
+                )
             n = numpy.arange(len(k))
             self.assertTrue(numpy.all((k >= n) & (k < n+1)))

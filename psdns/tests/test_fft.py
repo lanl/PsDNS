@@ -225,17 +225,25 @@ class TestSingleMode(tests.TestCase):
                                 p, s, typ = self.initialize_transform_pair(
                                     (k, l, m), sdims, pdims
                                     )
+                                # The tolerance is larger than in other
+                                # tests, since the phase of the cosine
+                                # in the physical space mode is as large
+                                # as about 40, so evaluating the mode
+                                # itself has an error of about 40 times
+                                # the machine epsilon.
                                 with self.subTest(type=typ, dir="forward"):
-                                    nptest.assert_almost_equal(
+                                    nptest.assert_allclose(
                                         numpy.asarray(p.to_spectral()),
-                                        numpy.asarray(s)
+                                        numpy.asarray(s),
+                                        rtol=0, atol=1000*self.eps*2,
                                         )
                                 if typ == 'trunc':
                                     continue
                                 with self.subTest(type=typ, dir="backward"):
-                                    nptest.assert_almost_equal(
+                                    nptest.assert_allclose(
                                         numpy.asarray(s.to_physical()),
-                                        numpy.asarray(p)
+                                        numpy.asarray(p),
+                                        rtol=0, atol=1000*self.eps*2,
                                         )
 
 
@@ -251,13 +259,15 @@ class TestSymmetries(tests.TestCase):
         for sdims, pdims in domains:
             with self.subTest(sdims=sdims, pdims=pdims):
                 s = random_spectral_array(SpectralGrid(sdims, pdims))
+                tol = 100*self.eps*numpy.max(abs(numpy.asarray(s)))
                 for k in range(1, sdims[0]//2):
                     for l in range(1, sdims[1]//2):
                         with self.subTest(k=k, l=l):
                             with self.rank_zero(s.grid.comm):
                                 self.assertAlmostEqual(
                                     s.get_mode([k, l, 0]),
-                                    s.get_mode([-k, -l, 0]).conjugate()
+                                    s.get_mode([-k, -l, 0]).conjugate(),
+                                    delta=tol,
                                     )
 
     def test_z_max(self):
@@ -295,6 +305,7 @@ class TestSymmetries(tests.TestCase):
                     if sdims[2] == pdims[2] and sdims[2] % 2 == 0 \
                     else [0]
                 s = random_spectral_array(SpectralGrid(sdims, pdims))
+                tol = 100*self.eps*numpy.max(abs(numpy.asarray(s)))
                 for k in krange:
                     for l in lrange:
                         for m in mrange:
@@ -302,7 +313,8 @@ class TestSymmetries(tests.TestCase):
                                 with self.rank_zero(s.grid.comm):
                                     self.assertAlmostEqual(
                                         s.get_mode([k, l, m]).imag,
-                                        0
+                                        0,
+                                        delta=tol,
                                         )
 
 
@@ -322,7 +334,7 @@ class TestProperties(tests.TestCase):
                     numpy.asarray(p),
                     # Compare to round-off error
                     rtol=0,
-                    atol=1e-14,
+                    atol=100*self.eps*numpy.max(abs(numpy.asarray(p))),
                     )
 
     def test_round_trip2(self):
@@ -335,7 +347,7 @@ class TestProperties(tests.TestCase):
                     numpy.asarray(s.to_physical().to_spectral()),
                     numpy.asarray(s),
                     rtol=0,
-                    atol=1e-14,
+                    atol=100*self.eps*numpy.max(abs(numpy.asarray(s))),
                     )
 
     def test_linear1(self):
@@ -349,7 +361,10 @@ class TestProperties(tests.TestCase):
                 a = grid.comm.bcast(numpy.random.rand(), root=0)
                 nptest.assert_allclose(
                     numpy.asarray((p1+a*p2).to_spectral()),
-                    numpy.asarray(p1.to_spectral()+a*p2.to_spectral())
+                    numpy.asarray(p1.to_spectral()+a*p2.to_spectral()),
+                    # The random arrays have values between 0 and 1.
+                    rtol=0,
+                    atol=100*self.eps*(1+a),
                     )
 
     def test_linear2(self):
@@ -363,7 +378,10 @@ class TestProperties(tests.TestCase):
                 a = grid.comm.bcast(numpy.random.rand(), root=0)
                 nptest.assert_allclose(
                     numpy.asarray((s1+a*s2).to_physical()),
-                    numpy.asarray(s1.to_physical()+a*s2.to_physical())
+                    numpy.asarray(s1.to_physical()+a*s2.to_physical()),
+                    # The random arrays have values between 0 and 1.
+                    rtol=0,
+                    atol=100*self.eps*(1+a),
                     )
 
     def test_norm(self):
@@ -375,7 +393,8 @@ class TestProperties(tests.TestCase):
                 with self.rank_zero(s.grid.comm):
                     self.assertAlmostEqual(
                         s.norm(),
-                        s.to_physical().norm()
+                        s.to_physical().norm(),
+                        delta=100*self.eps*s.norm(),
                         )
 
     def test_norm2(self):
@@ -389,7 +408,8 @@ class TestProperties(tests.TestCase):
                 with self.rank_zero(p.grid.comm):
                     self.assertAlmostEqual(
                         p.norm(),
-                        p.to_spectral().norm()
+                        p.to_spectral().norm(),
+                        delta=100*self.eps*p.norm(),
                         )
 
     def test_norm3(self):
@@ -399,7 +419,9 @@ class TestProperties(tests.TestCase):
                 p = PhysicalArray(SpectralGrid(sdims, pdims))
                 p[...] = numpy.cos(p.grid.x[0])
                 with self.rank_zero(p.grid.comm):
-                    self.assertAlmostEqual(p.norm(), 0.5)
+                    self.assertAlmostEqual(
+                        p.norm(), 0.5, delta=100*self.eps*0.5
+                        )
 
     def test_vector_to_spectral(self):
         """Vectors transform to spectral elementwise
@@ -418,9 +440,12 @@ class TestProperties(tests.TestCase):
                         )
                 for i in range(3):
                     with self.subTest(vector_element=i):
-                        nptest.assert_almost_equal(
+                        nptest.assert_allclose(
                             numpy.asarray(p[i].to_spectral()),
-                            numpy.asarray(s[i])
+                            numpy.asarray(s[i]),
+                            rtol=0,
+                            atol=100*self.eps
+                            * numpy.max(abs(numpy.asarray(s[i]))),
                             )
 
     def test_vector_to_physical(self):
@@ -440,9 +465,12 @@ class TestProperties(tests.TestCase):
                         )
                 for i in range(3):
                     with self.subTest(vector_element=i):
-                        nptest.assert_almost_equal(
+                        nptest.assert_allclose(
                             numpy.asarray(s[i].to_physical()),
-                            numpy.asarray(p[i])
+                            numpy.asarray(p[i]),
+                            rtol=0,
+                            atol=100*self.eps
+                            * numpy.max(abs(numpy.asarray(p[i]))),
                             )
 
 
