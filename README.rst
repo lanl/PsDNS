@@ -8,7 +8,7 @@ Dependencies
 
 PsDNS depends on several other Python packages, most importantly
 `mpi4py <https://mpi4py.readthedocs.io>`_ for parallelization.  It
-also uses `numpy <https://numpy.org>`_ and `scipy <https://scipy.org`_
+also uses `numpy <https://numpy.org>`_ and `scipy <https://scipy.org>`_
 for numerics, `matplotlib <https://matplotlib.org>`_ for plotting, and
 `sphinx <https://www.sphinx-doc.org>`_ for documentation.  The easist
 way to install these dependencies is using `conda
@@ -68,7 +68,7 @@ License
 -------
 
 This code was approved for open source release (C21086) under the
-BSD-3 license (see :file:`LICENSE.txt`)
+BSD-3 license (see `LICENSE.txt <LICENSE.txt>`_)
 
 ©2021. Triad National Security, LLC. All rights reserved.
 
