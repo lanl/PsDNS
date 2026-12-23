@@ -571,9 +571,8 @@ class Boussinesq(RotationalNavierStokes):
           / numpy.where(uhat.grid.k2 == 0, 1, uhat.grid.k2)
 
     def press_buoyant(self, time, uhat):
-        p = - 1j * uhat.grid.k[2] * uhat[3].disturbance() * self.g \
+        return - 1j * uhat.grid.k[2] * uhat[3].disturbance() * self.g \
           / numpy.where(uhat.grid.k2 == 0, 1, uhat.grid.k2)
-        return SpectralArray(uhat.grid, p)
     
     def ic(self, grid):
         u = PhysicalArray(grid, (4,))
