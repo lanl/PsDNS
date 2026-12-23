@@ -45,6 +45,19 @@ Equations are primarily written in `Numpy <https://numpy.org>`_.
 Implementing new equations should be simple by following the pattern
 of some of those distributed with PsDNS. 
 
+Backends
+--------
+
+PsDNS supports several :mod:`backends <psdns.backend>` for
+implementing the numerics: :mod:`numpy`, :mod:`cupy`, and
+:mod:`torch` (PyTorch).  The default is to run in double precision on
+the CPU using numpy.  To select another option, use environment
+variables, or call the :func:`~psdns.backend.use` function after
+importing PsDNS, and before creating any grids.  For example::
+
+    import psdns
+    psdns.use("cupy", precision="double", device="cuda")
+
 Troubleshooting
 ---------------
 
