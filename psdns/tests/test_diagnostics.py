@@ -10,6 +10,59 @@ from numpy import testing as nptest
 from psdns import *
 
 
+class RecordTimes(Diagnostic):
+    """A diagnostic which records the times at which it is triggered."""
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.times = []
+
+    def diagnostic(self, time, equations, uhat):
+        self.times.append(time)
+
+
+def exceeds():
+    """A trigger which yields true when the time exceeds *uhat*."""
+    dump = None
+    while True:
+        time, uhat = yield dump
+        dump = time > uhat
+
+
+class TestDiagnostic(tests.TestCase):
+    """Tests of the :class:`~psdns.diagnostics.Diagnostic` base class."""
+    def test_tdump(self):
+        """*tdump* triggers output at a constant interval"""
+        d = RecordTimes(tdump=0.1, grid=SpectralGrid(7, 8),
+                        outfile=io.StringIO())
+        for time in 0.05*numpy.arange(11):
+            d(time, None, None)
+        nptest.assert_allclose(d.times, 0.1*numpy.arange(6))
+
+    def test_times(self):
+        """:func:`times` triggers at the first call at or after each time"""
+        d = RecordTimes(trigger=times([0, 0.1, 0.12, 0.3]),
+                        grid=SpectralGrid(7, 8), outfile=io.StringIO())
+        for time in 0.05*numpy.arange(11):
+            d(time, None, None)
+        nptest.assert_allclose(d.times, [0, 0.1, 0.15, 0.3])
+
+    def test_trigger(self):
+        """The trigger is sent the time and the solution"""
+        d = RecordTimes(trigger=exceeds(), grid=SpectralGrid(7, 8),
+                        outfile=io.StringIO())
+        for time in 0.05*numpy.arange(11):
+            d(time, None, 0.32)
+        nptest.assert_allclose(d.times, 0.05*numpy.arange(7, 11))
+
+    def test_tdump_or_trigger(self):
+        """Exactly one of *tdump* and *trigger* is required"""
+        with self.assertRaises(ValueError):
+            Diagnostic(grid=SpectralGrid(7, 8), outfile=io.StringIO())
+        with self.assertRaises(ValueError):
+            Diagnostic(tdump=0.1, trigger=interval(0.1),
+                       grid=SpectralGrid(7, 8), outfile=io.StringIO())
+
+
 class TestSpectra(tests.TestCase):
     """Tests of the :class:`~psdns.diagnostics.Spectra` diagnostic."""
     def test_integrate_shell(self):

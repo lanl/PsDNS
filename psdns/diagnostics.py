@@ -19,6 +19,38 @@ import numpy
 from psdns import *
 
 
+def interval(tdump):
+    """Trigger diagnostics at a constant time interval
+
+    A trigger for :class:`Diagnostic`, which yields true if the
+    simulation time has increased by at least *tdump* since it last
+    yielded true.
+    """
+    lastdump = -1e9
+    dump = None
+    while True:
+        time, uhat = yield dump
+        dump = time - lastdump >= tdump - 1e-8
+        if dump:
+            lastdump = time
+
+
+def times(dump_times):
+    """Trigger diagnostics at specified times
+
+    A trigger for :class:`Diagnostic`, which yields true at the first
+    time at or after each of the increasing *dump_times*.
+    """
+    dump_times = iter(dump_times)
+    next_dump = next(dump_times, numpy.inf)
+    dump = None
+    while True:
+        time, uhat = yield dump
+        dump = time >= next_dump - 1e-8
+        while next_dump <= time + 1e-8:
+            next_dump = next(dump_times, numpy.inf)
+
+
 class Diagnostic(object):
     """Base class for diagnostics
 
@@ -26,28 +58,36 @@ class Diagnostic(object):
     diagnostic output, but contains some useful infrastructure.  The
     actual diagnostics are performed by overriding the
     :meth:`diagnostic` method.  The base class takes care of opening
-    and closing a file to use for output, and triggering only at the
-    correct output interval.
+    and closing a file to use for output, and triggering output only
+    when required.
 
     In principle, any callable which takes the correct arguments can
     be used as a diagnostic, however, it is recommended that
     diagnostics be derived from this base class.
     """
-    def __init__(self, tdump, grid, outfile=sys.stderr, append=False):
+    def __init__(self, tdump=None, grid=None, outfile=sys.stderr,
+                 append=False, trigger=None):
         """Create a diagnostic
 
-        Each time the diagnostic is called, it checks to see if the
-        simulation time has increased more than *tdump* since the last
-        output, and if so, it triggers another diagnostic output.  The
+        Output is controlled by *trigger*, a new generator, such as
+        :func:`interval` or :func:`times`.  Each time the diagnostic is
+        called, it sends the trigger the simulation time and the
+        solution, as a tuple ``(time, uhat)``, and performs a
+        diagnostic output if the trigger yields true.  Alternatively,
+        *tdump* sets the trigger to :func:`interval` (tdump), which
+        outputs every *tdump* in simulation time.  Exactly one of
+        *tdump* and *trigger* must be given.  The
         :class:`~psdns.bases.SpectralGrid` on which the data to be
         output is stored is given by *grid*.  *outfile* is either a
         file object to use for writing, or a filename which is opened
         for writing.
         """
-        #: The dump interval
-        self.tdump = tdump
-        #: The simulation time when the most recent dump occured
-        self.lastdump = -1e9
+        if (tdump is None) == (trigger is None):
+            raise ValueError("Specify exactly one of tdump and trigger")
+        #: The generator which yields true when a diagnostic output is
+        #: required
+        self.trigger = interval(tdump) if trigger is None else trigger
+        next(self.trigger)
         self._needs_close = False
         if grid.comm.rank != 0:
             return
@@ -64,10 +104,8 @@ class Diagnostic(object):
             self.outfile.close()
 
     def __call__(self, time, equations, uhat):
-        if time - self.lastdump < self.tdump - 1e-8:
-            return
-        self.diagnostic(time, equations, uhat)
-        self.lastdump = time
+        if self.trigger.send((time, uhat)):
+            self.diagnostic(time, equations, uhat)
 
     def diagnostic(self, time, equations, uhat):
         """Empty diagnostic
