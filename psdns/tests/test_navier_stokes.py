@@ -211,7 +211,8 @@ class TestRogallo(tests.TestCase):
                     grid, params={'q2': 3, 'sigma': 4, 'kp': 3})
                 v = u.to_physical().to_spectral()
                 nptest.assert_allclose(
-                    numpy.asarray(v), numpy.asarray(u), rtol=0, atol=1e-12)
+                    numpy.asarray(v), numpy.asarray(u), rtol=0,
+                    atol=100*self.eps*numpy.max(abs(numpy.asarray(u))))
 
     def test_energy(self):
         """Spectral and physical kinetic energy of rogallo() agree"""
@@ -226,7 +227,9 @@ class TestRogallo(tests.TestCase):
                 kp = [PhysicalArray(grid, x[i]*x[i]).average()
                       for i in range(3)]
                 with self.rank_zero(grid.comm):
-                    self.assertAlmostEqual(ks, sum(kp), places=12)
+                    self.assertAlmostEqual(
+                        ks, sum(kp), delta=100*self.eps*ks
+                        )
 
     def test_mode_energy(self):
         """Every rogallo() mode has the prescribed energy
@@ -249,9 +252,10 @@ class TestRogallo(tests.TestCase):
                         numpy.prod(grid.dk)
                         * NavierStokes.mansour(kmag, **params)
                         / (2*numpy.pi*kmag**2))
+                # Compare each mode, relative to its own energy.
                 nptest.assert_allclose(
                     numpy.sum(abs(numpy.asarray(u))**2, axis=0), expected,
-                    rtol=1e-12, atol=0)
+                    rtol=100*self.eps, atol=0)
 
     def test_divergence(self):
         """rogallo() output is divergence-free"""
@@ -260,8 +264,11 @@ class TestRogallo(tests.TestCase):
                 grid = SpectralGrid(sdims, pdims)
                 u = NavierStokes(Re=100).rogallo(
                     grid, params={'q2': 3, 'sigma': 4, 'kp': 3})
+                # The divergence is a sum of terms of order k u.
                 nptest.assert_allclose(
-                    numpy.asarray(u.div()), 0, rtol=0, atol=1e-12)
+                    numpy.asarray(u.div()), 0, rtol=0,
+                    atol=100*self.eps*numpy.max(
+                        numpy.sqrt(grid.k2)*abs(numpy.asarray(u))))
 
 
 class ManufacturedNavierStokes(ManufacturedSolution, NavierStokes):

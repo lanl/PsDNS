@@ -37,8 +37,11 @@ import unittest
 import matplotlib
 matplotlib.use('PDF')
 import matplotlib.pylab as plt
+import numpy
 
 from mpi4py import MPI
+
+from psdns import backend
 
 
 class TestCase(unittest.TestCase):
@@ -51,6 +54,18 @@ class TestCase(unittest.TestCase):
     #: Directory in which to place unit test results.  If this
     #: directory does not exist, it will be created.
     testdir = "test_results"
+
+    @property
+    def eps(self):
+        """The machine epsilon of the selected precision
+
+        The machine epsilon of the real floating point type of the
+        backend (see :mod:`psdns.backend`), for setting round-off
+        tolerances which are valid in any precision, for example,
+        ``atol=100*self.eps*scale``, where ``scale`` is the magnitude of
+        the values being compared.
+        """
+        return float(numpy.finfo(backend.real_dtype).eps)
 
     @contextlib.contextmanager
     def subplots(self, *args, **kwargs):
